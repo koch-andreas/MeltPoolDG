@@ -189,27 +189,34 @@ namespace MeltPoolDG::Simulation::RotatingCircle
         dim == 2 ? 2. * dealii::numbers::PI * radius :
                    (dim == 3 ? 4. * dealii::numbers::PI * radius * radius : 0.);
 
-      LevelSet::print_narrow_band_statistics<dim, number>(generic_data_out,
-                                                          "level_set_band",
-                                                          this->mpi_communicator,
-                                                          "rotating_circle");
-      LevelSet::print_narrow_band_errors<dim, number>(generic_data_out,
-                                                      "level_set",
-                                                      exact_solution,
-                                                      exact_interface_measure,
-                                                      this->mpi_communicator,
-                                                      "rotating_circle");
+      LevelSet::print_narrow_band_statistics<dim, number>(
+        generic_data_out,
+        "level_set_band",
+        this->mpi_communicator,
+        "rotating_circle",
+        this->parameters.narrow_band.type == LevelSet::NarrowBandType::semi_lagrangian and
+          this->parameters.narrow_band.level_set_layers > 0);
+      LevelSet::print_narrow_band_errors<dim, number>(
+        generic_data_out,
+        "level_set",
+        exact_solution,
+        exact_interface_measure,
+        this->mpi_communicator,
+        "rotating_circle",
+        this->parameters.narrow_band.level_set_layers > 0);
 
       // continuous level set: interface errors, curvature (dim - 1) / R (positive inside) and
       // inner normal vector of the circle
       if (this->parameters.narrow_band.continuous_level_set.enable)
         {
-          LevelSet::print_narrow_band_errors<dim, number>(generic_data_out,
-                                                          "level_set_cg",
-                                                          exact_solution,
-                                                          exact_interface_measure,
-                                                          this->mpi_communicator,
-                                                          "level_set_cg");
+          LevelSet::print_narrow_band_errors<dim, number>(
+            generic_data_out,
+            "level_set_cg",
+            exact_solution,
+            exact_interface_measure,
+            this->mpi_communicator,
+            "level_set_cg",
+            this->parameters.narrow_band.level_set_layers > 0);
 
           if (this->parameters.curvature.enable)
             {

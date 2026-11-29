@@ -173,10 +173,13 @@ namespace MeltPoolDG::Simulation::NarrowBandZalesakDisk
     void
     do_postprocessing(const GenericDataOut<dim, number> &generic_data_out) const final
     {
-      LevelSet::print_narrow_band_statistics<dim, number>(generic_data_out,
-                                                          "level_set_band",
-                                                          this->mpi_communicator,
-                                                          "zalesak_disk");
+      LevelSet::print_narrow_band_statistics<dim, number>(
+        generic_data_out,
+        "level_set_band",
+        this->mpi_communicator,
+        "zalesak_disk",
+        this->parameters.narrow_band.type == LevelSet::NarrowBandType::semi_lagrangian and
+          this->parameters.narrow_band.level_set_layers > 0);
       // area with ten digits after the decimal point (exact area of the default disk:
       // pi R^2 - w (h - R) - (w/2 sqrt(R^2 - w^2/4) + R^2 asin(w / (2 R))) = 0.2328828122)
       const unsigned int area_precision = 10;
@@ -200,12 +203,14 @@ namespace MeltPoolDG::Simulation::NarrowBandZalesakDisk
         {
           const auto exact_solution = create_exact_solution();
           exact_solution->set_time(0.);
-          LevelSet::print_narrow_band_errors<dim, number>(generic_data_out,
-                                                          "level_set",
-                                                          *exact_solution,
-                                                          0.,
-                                                          this->mpi_communicator,
-                                                          "zalesak_disk");
+          LevelSet::print_narrow_band_errors<dim, number>(
+            generic_data_out,
+            "level_set",
+            *exact_solution,
+            0.,
+            this->mpi_communicator,
+            "zalesak_disk",
+            this->parameters.narrow_band.level_set_layers > 0);
         }
     }
 

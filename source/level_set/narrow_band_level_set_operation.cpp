@@ -197,19 +197,25 @@ namespace MeltPoolDG::LevelSet
     reinit_operation->set_face_terms_on_interface_faces_only(
       narrow_band_data.reinitialization_faces == NarrowBandReinitializationFaces::interface_faces);
 
-    // advected interface points for the interface penalty term of the reinitialization
-    if (narrow_band_data.reinitialization_interface ==
-        NarrowBandReinitializationInterface::advected_points)
+    // semi-Lagrangian band: interface points for the interface penalty term of the
+    // reinitialization and the subcell distance
+    if (narrow_band_data.type == NarrowBandType::semi_lagrangian)
       {
         AssertThrow(reinit_data.enable,
-                    dealii::ExcMessage("The reinitialization interface advected_points requires "
-                                       "the reinitialization."));
+                    dealii::ExcMessage("The semi-Lagrangian narrow band requires the "
+                                       "reinitialization."));
         interface_points = std::make_unique<NarrowBandInterfacePoints<dim, number>>(
           scratch_data.get_pcout(1),
           narrow_band_data.advected_points.unresolved_distance,
           narrow_band_data.advected_points.support_tolerance,
           narrow_band_data.advected_points.merge_distance,
-          narrow_band_data.advected_points.conservative_insertion);
+          narrow_band_data.advected_points.patch_radius,
+          // ghost points: all neighbors of the cells of the subcell distance (buffer plus
+          // unresolved distance) and of the nearest points of the subcell distance, and the
+          // neighbors of the gap interpolation
+          std::max(narrow_band_data.advected_points.unresolved_distance +
+                     narrow_band_data.advected_points.subcell_buffer + 1.,
+                   narrow_band_data.advected_points.gap_interpolation_distance + 1.));
       }
 
     // reinitialization in the continuous level set space
@@ -266,49 +272,56 @@ namespace MeltPoolDG::LevelSet
 
     is_small_cut_cell = is_small_cut_cell_in;
 
-    if (is_layered_band())
-      NarrowBand::distribute_dofs_layered(is_cut_cell,
-                                          is_semi_lagrangian() ? 1 : narrow_band_data.n_layers,
-                                          dof_handler_cut,
-                                          fe_collection_cut,
-                                          dof_handler_band,
-                                          fe_collection_band);
-    else if (narrow_band_data.neighbor_activation ==
-             NarrowBandNeighborActivation::downstream_face_neighbors)
-      {
-        AssertThrow(not neighbor_activation_times.empty(), dealii::ExcInternalError());
+    {
+      ScopedName                 sc_distribute("distribute_dofs");
+      dealii::TimerOutput::Scope scope_distribute(scratch_data.get_timer(), sc_distribute);
+      if (is_layered_band())
+        NarrowBand::distribute_dofs_layered(is_cut_cell,
+                                            is_semi_lagrangian() ? 1 : narrow_band_data.n_layers,
+                                            dof_handler_cut,
+                                            fe_collection_cut,
+                                            dof_handler_band,
+                                            fe_collection_band);
+      else if (narrow_band_data.neighbor_activation ==
+               NarrowBandNeighborActivation::downstream_face_neighbors)
+        {
+          AssertThrow(not neighbor_activation_times.empty(), dealii::ExcInternalError());
 
-        // the face neighbors are only activated across the faces, across which the velocity
-        // points from the cut cell into the neighbor, i.e., the interface can only move into these
-        // cells within the next time step
-        NarrowBand::distribute_dofs<dim>(
-          is_cut_cell,
-          dof_handler_cut,
-          fe_collection_cut,
-          dof_handler_band,
-          fe_collection_band,
-          is_small_cut_cell,
-          [&](const typename dealii::Triangulation<dim>::active_cell_iterator &cell,
-              const unsigned int                                               face_no) {
-            return NarrowBand::is_downstream_face<dim>(scratch_data.get_mapping(),
-                                                       *velocity_function,
-                                                       neighbor_activation_times,
-                                                       cell,
-                                                       face_no,
-                                                       fe_degree + 2);
-          });
-      }
-    else
-      NarrowBand::distribute_dofs(is_cut_cell,
-                                  dof_handler_cut,
-                                  fe_collection_cut,
-                                  dof_handler_band,
-                                  fe_collection_band,
-                                  is_small_cut_cell);
+          // the face neighbors are only activated across the faces, across which the velocity
+          // points from the cut cell into the neighbor, i.e., the interface can only move into
+          // these cells within the next time step
+          NarrowBand::distribute_dofs<dim>(
+            is_cut_cell,
+            dof_handler_cut,
+            fe_collection_cut,
+            dof_handler_band,
+            fe_collection_band,
+            is_small_cut_cell,
+            [&](const typename dealii::Triangulation<dim>::active_cell_iterator &cell,
+                const unsigned int                                               face_no) {
+              return NarrowBand::is_downstream_face<dim>(scratch_data.get_mapping(),
+                                                         *velocity_function,
+                                                         neighbor_activation_times,
+                                                         cell,
+                                                         face_no,
+                                                         fe_degree + 2);
+            });
+        }
+      else
+        NarrowBand::distribute_dofs(is_cut_cell,
+                                    dof_handler_cut,
+                                    fe_collection_cut,
+                                    dof_handler_band,
+                                    fe_collection_band,
+                                    is_small_cut_cell);
 
-    // continuous level set: same active FE indices as the cut DoFHandler
-    if (continuous_level_set)
-      continuous_level_set->distribute_dofs(dof_handler_cut);
+      // continuous level set: same active FE indices as the cut DoFHandler
+      if (continuous_level_set)
+        continuous_level_set->distribute_dofs(dof_handler_cut);
+    }
+
+    ScopedName                 sc_build("matrix_free");
+    dealii::TimerOutput::Scope scope_build(scratch_data.get_timer(), sc_build);
 
     // DG: no constraints
     constraints_band.clear();
@@ -316,10 +329,12 @@ namespace MeltPoolDG::LevelSet
     constraints_cut.clear();
     constraints_cut.close();
 
+    // the semi-Lagrangian band only uses cell integrals (continuous level set, normal vector and
+    // curvature), the DG advection and the DG reinitialization also the inner faces
     scratch_data.create_partitioning();
     scratch_data.build(false /*boundary face integrals*/,
-                       true /*inner face integrals*/,
-                       true /*normal vectors*/);
+                       not is_semi_lagrangian() /*inner face integrals*/,
+                       not is_semi_lagrangian() /*normal vectors*/);
 
     // MatrixFree forms the cell batches according to the active FE indices of the first
     // hp-DoFHandler. Check that the cell batches are uniform with respect to both DoFHandlers.
@@ -347,11 +362,63 @@ namespace MeltPoolDG::LevelSet
     solution_history_band.apply(
       [this](VectorType &v) { scratch_data.initialize_dof_vector(v, band_dof_idx); });
 
-    time_integrator->reinit(solution_history_band);
-    reinit_operation->reinit();
+    // DG advection and DG reinitialization (not for the semi-Lagrangian band)
+    if (not is_semi_lagrangian())
+      {
+        time_integrator->reinit(solution_history_band);
+        reinit_operation->reinit();
+      }
 
     if (continuous_level_set)
       continuous_level_set->reinit();
+  }
+
+  template <int dim, typename number>
+  std::vector<bool>
+  NarrowBandLevelSetOperation<dim, number>::compute_stored_cells(
+    const std::vector<bool>       &is_cut_cell,
+    const dealii::DoFHandler<dim> *dof_handler_evaluation)
+  {
+    const MPI_Comm mpi_comm = scratch_data.get_mpi_comm();
+    n_cut_cells_of_stored_cells =
+      dealii::Utilities::MPI::sum(static_cast<unsigned int>(
+                                    std::count(is_cut_cell.begin(), is_cut_cell.end(), true)),
+                                  mpi_comm);
+
+    if (narrow_band_data.level_set_layers == 0 or not is_semi_lagrangian())
+      return is_cut_cell;
+
+    const auto                     &triangulation = dof_handler_cut.get_triangulation();
+    const std::vector<unsigned int> layers =
+      NarrowBand::compute_layers(triangulation, is_cut_cell, narrow_band_data.level_set_layers);
+
+    std::vector<bool> is_stored_cell(is_cut_cell.size(), false);
+    unsigned int      n_missing_cells = 0;
+    for (const auto &cell : triangulation.active_cell_iterators())
+      {
+        const unsigned int index = cell->active_cell_index();
+        if (not cell->is_locally_owned() or layers[index] == dealii::numbers::invalid_unsigned_int)
+          continue;
+
+        // cells of the layers without evaluated level set are not stored (the interface has
+        // moved by more than one cell since the reference)
+        if (layers[index] > 0 and dof_handler_evaluation != nullptr and
+            cell->as_dof_handler_iterator(*dof_handler_evaluation)->get_fe().n_dofs_per_cell() == 0)
+          {
+            ++n_missing_cells;
+            continue;
+          }
+        is_stored_cell[index] = true;
+      }
+
+    n_missing_cells = dealii::Utilities::MPI::sum(n_missing_cells, mpi_comm);
+    if (n_missing_cells > 0)
+      Journal::print_line(scratch_data.get_pcout(0),
+                          "Warning: " + std::to_string(n_missing_cells) +
+                            " cells of the level set layers without evaluated level set.",
+                          "narrow_band");
+
+    return is_stored_cell;
   }
 
   template <int dim, typename number>
@@ -415,7 +482,10 @@ namespace MeltPoolDG::LevelSet
       NarrowBand::compute_cut_cells(dof_handler_band, level_set_band, fe_degree, &volume_fractions);
     check_cut_cells_exist(is_cut_cell, scratch_data.get_mpi_comm());
 
-    setup_dof_system(is_cut_cell, compute_small_cut_cells(is_cut_cell, volume_fractions));
+    // level set layers: the level set is stored on the cut cells and the layers (interpolated
+    // from the function)
+    setup_dof_system(compute_stored_cells(is_cut_cell, nullptr),
+                     compute_small_cut_cells(is_cut_cell, volume_fractions));
 
     // semi-Lagrangian band and tracked signs of the advected band: signs of all cells from the
     // initial level set
@@ -562,7 +632,13 @@ namespace MeltPoolDG::LevelSet
       // integration over all time steps since the reference)
       if (characteristic_map)
         {
-          characteristic_map->advance(*velocity_function, time, time_step);
+          {
+            ScopedName                 sc_map("characteristic_map");
+            dealii::TimerOutput::Scope scope_map(scratch_data.get_timer(), sc_map);
+            characteristic_map->advance(*velocity_function, time, time_step);
+          }
+          ScopedName                 sc_sl("semi_lagrangian");
+          dealii::TimerOutput::Scope scope_sl(scratch_data.get_timer(), sc_sl);
           sl_statistics = semi_lagrangian_advection.advect(
             dof_handler_cut_reference,
             level_set_reference,
@@ -666,7 +742,11 @@ namespace MeltPoolDG::LevelSet
 
     // advected interface points: Lagrangian tracking from t^n to t^{n+1}
     if (interface_points)
-      interface_points->advect(*velocity_function, time, time_step);
+      {
+        ScopedName                 sc_points("narrow_band::points_advect");
+        dealii::TimerOutput::Scope scope_points(scratch_data.get_timer(), sc_points);
+        interface_points->advect(*velocity_function, time, time_step);
+      }
 
     // geometric reconstruction of the advected band: signed distance to the discrete interface,
     // morphological opening of both phases (removal of features thinner than thickness * h) and
@@ -675,8 +755,28 @@ namespace MeltPoolDG::LevelSet
     // every time step or once the interface has travelled the given distance
     if (reconstruction_data.enable)
       {
-        if (reconstruction_data.displacement <= 0. or
-            displacement_since_reconstruction >= reconstruction_data.displacement)
+        bool do_reconstruct = reconstruction_data.displacement <= 0. or
+                              displacement_since_reconstruction >= reconstruction_data.displacement;
+
+        // eikonal criterion: deviation of the advected level set of the cut cells from a signed
+        // distance function
+        if (not do_reconstruct and reconstruction_data.eikonal_threshold > 0.)
+          {
+            const number eikonal_error =
+              NarrowBand::compute_eikonal_error(scratch_data.get_mapping(),
+                                                dof_handler_band,
+                                                level_set_band);
+            do_reconstruct = eikonal_error > reconstruction_data.eikonal_threshold;
+            if (do_reconstruct)
+              {
+                std::ostringstream str;
+                str << "geometric reconstruction triggered by the eikonal error " << std::scientific
+                    << std::setprecision(4) << eikonal_error;
+                Journal::print_line(scratch_data.get_pcout(1), str.str(), "narrow_band");
+              }
+          }
+
+        if (do_reconstruct)
           {
             ScopedName                 sc_reconstruction("narrow_band::geometric_reconstruction");
             dealii::TimerOutput::Scope scope_reconstruction(scratch_data.get_timer(),
@@ -793,20 +893,28 @@ namespace MeltPoolDG::LevelSet
             }
         }
 
+      // semi-Lagrangian band with level set layers: cells, on which the level set is stored (cut
+      // cells and layers of vertex neighbors within the evaluated cells); otherwise the cut cells
+      const std::vector<bool> is_stored_cell =
+        is_semi_lagrangian() ? compute_stored_cells(is_cut_cell, &dof_handler_evaluation) :
+                               is_cut_cell;
+
       // closed-interface correction: level set on the candidate cells, which are not cut (cells,
       // into which the reinitialization may move the interface)
       if (is_semi_lagrangian())
-        store_candidate_cell_values(dof_handler_evaluation, level_set_evaluation, is_cut_cell);
+        store_candidate_cell_values(dof_handler_evaluation, level_set_evaluation, is_stored_cell);
 
       // advected interface points: assignment to the cells, repair of the point set
       if (interface_points)
-        interface_points->locate(dof_handler_evaluation,
-                                 level_set_evaluation,
-                                 narrow_band_data.advected_points.get_points_per_direction(
-                                   fe_degree),
-                                 is_cut_cell,
-                                 narrow_band_data.advected_points.point_insertion ==
-                                   NarrowBandPointInsertion::advected_level_set);
+        {
+          ScopedName                 sc_locate("narrow_band::points_locate");
+          dealii::TimerOutput::Scope scope_locate(scratch_data.get_timer(), sc_locate);
+          interface_points->locate(dof_handler_evaluation,
+                                   level_set_evaluation,
+                                   narrow_band_data.advected_points.get_points_per_direction(
+                                     fe_degree),
+                                   is_cut_cell);
+        }
       std::vector<bool> is_small_cut_cell_new =
         compute_small_cut_cells(is_cut_cell, volume_fractions);
 
@@ -854,7 +962,8 @@ namespace MeltPoolDG::LevelSet
             continue;
 
           const unsigned int index = cell->active_cell_index();
-          if (is_cut_cell[index] != (cell->active_fe_index() == NarrowBand::ActiveFEIndex::cut) or
+          if (is_stored_cell[index] !=
+                (cell->active_fe_index() == NarrowBand::ActiveFEIndex::cut) or
               (not is_small_cut_cell_new.empty() and
                is_small_cut_cell_new[index] != is_small_cut_cell[index]))
             cut_cells_changed = true;
@@ -942,10 +1051,10 @@ namespace MeltPoolDG::LevelSet
         {
           const auto cut_cell_values = NarrowBand::extract_cell_values(dof_handler_evaluation,
                                                                        level_set_evaluation,
-                                                                       is_cut_cell);
+                                                                       is_stored_cell);
 
           if (cut_cells_changed)
-            setup_dof_system(is_cut_cell, is_small_cut_cell_new);
+            setup_dof_system(is_stored_cell, is_small_cut_cell_new);
 
           NarrowBand::set_cell_values(dof_handler_cut, cut_cell_values, level_set);
 
@@ -1021,16 +1130,36 @@ namespace MeltPoolDG::LevelSet
 
     // advected interface points: new points in the gaps of the point set from the zero level set
     // of the final level set of the cut cells
-    if (interface_points and update_reference and
-        narrow_band_data.advected_points.point_insertion ==
-          NarrowBandPointInsertion::final_level_set)
+    if (interface_points and update_reference)
       {
+        ScopedName                 sc_insert("narrow_band::points_insert");
+        dealii::TimerOutput::Scope scope_insert(scratch_data.get_timer(), sc_insert);
         level_set.zero_out_ghost_values();
+
+        // trusted insertion: no points from the level set of the cells near unresolved points,
+        // of the blended cells and after a failed reinitialization (all cells excluded)
+        const auto       &points_data = narrow_band_data.advected_points;
+        std::vector<bool> excluded_cells;
+        if (points_data.trusted_insertion)
+          {
+            excluded_cells.assign(dof_handler_cut.get_triangulation().n_active_cells(),
+                                  last_reinitialization_failed);
+            if (untrusted_cells.size() == excluded_cells.size())
+              for (unsigned int i = 0; i < excluded_cells.size(); ++i)
+                excluded_cells[i] = excluded_cells[i] or untrusted_cells[i];
+          }
         interface_points->insert_points(dof_handler_cut,
                                         level_set,
                                         dof_handler_band,
-                                        narrow_band_data.advected_points.get_points_per_direction(
-                                          fe_degree));
+                                        points_data.get_points_per_direction(fe_degree),
+                                        points_data.trusted_insertion ? &excluded_cells : nullptr,
+                                        points_data.trusted_insertion ? points_data.subcell_buffer :
+                                                                        -1.,
+                                        points_data.gap_interpolation_distance,
+                                        points_data.gap_interpolation_max_angle,
+                                        points_data.level_set_insertion);
+        last_reinitialization_failed = false;
+        untrusted_cells.clear();
       }
 
     // sub-cycling: new reference or evaluation from the reference
@@ -1072,114 +1201,22 @@ namespace MeltPoolDG::LevelSet
     ScopedName                 sc("narrow_band::reinitialize");
     dealii::TimerOutput::Scope scope(scratch_data.get_timer(), sc);
 
+    // semi-Lagrangian band: continuous reinitialization with the interface points
     if (continuous_reinitialization)
       {
         reinitialize_continuous();
         return;
       }
 
-    // interface penalty term: advected interface points (if they are assigned to the cells) or
-    // the zero level set of the level set before the reinitialization
-    if (interface_points and interface_points->is_located())
-      reinit_operation->set_surface_quadrature_function(
-        [this](const typename dealii::Triangulation<dim>::cell_iterator &cell) {
-          return interface_points->get_surface_quadrature(cell);
-        });
-    else
-      reinit_operation->set_surface_quadrature_function({});
-
-    // subcell distance in the unresolved cells: advected level set for the sign check
-    const bool use_subcell_distance = interface_points and interface_points->is_located() and
-                                      narrow_band_data.advected_points.unresolved_cells ==
-                                        NarrowBandUnresolvedCells::subcell_distance;
-    const bool prescribe_subcell_distance =
-      use_subcell_distance and
-      narrow_band_data.advected_points.subcell_coupling != NarrowBandSubcellCoupling::overwrite;
-    std::optional<VectorType> level_set_advected;
-    if (use_subcell_distance)
-      {
-        level_set_advected.emplace(level_set);
-        level_set_advected->zero_out_ghost_values();
-      }
-
-    // unresolved cells: L2-projection of the signed distance to the points at the subcell scale,
-    // either before the reinitialization (prescribed values of the reinitialization) or after it
-    // (replacing the reinitialized level set)
-    const auto project_subcell_distance = [&](VectorType *projected_dofs) {
-      const auto statistics = interface_points->project_signed_distance(
-        scratch_data.get_mapping(),
-        dof_handler_cut,
-        *level_set_advected,
-        level_set,
-        narrow_band_data.advected_points.subcell_buffer,
-        narrow_band_data.advected_points.subcell_subdivisions,
-        projected_dofs,
-        narrow_band_data.advected_points.subcell_orientation_filter,
-        narrow_band_data.advected_points.subcell_pinning_penalty);
-      if (statistics.n_cells + statistics.n_rejected_cells > 0)
-        Journal::print_line(scratch_data.get_pcout(1),
-                            "subcell distance: " + std::to_string(statistics.n_cells) +
-                              " unresolved cells projected, " +
-                              std::to_string(statistics.n_rejected_cells) +
-                              " rejected (sign check)" +
-                              (narrow_band_data.advected_points.subcell_orientation_filter ?
-                                 ", " + std::to_string(statistics.n_filtered_cells) +
-                                   " with orientation filter" :
-                                 std::string()) +
-                              (narrow_band_data.advected_points.subcell_pinning_penalty > 0. ?
-                                 ", " + std::to_string(statistics.n_pinned_cells) + " pinned" :
-                                 std::string()),
-                            "narrow_band");
-      return statistics.n_cells;
-    };
-
-    VectorType subcell_dofs;
-    if (prescribe_subcell_distance)
-      {
-        scratch_data.initialize_dof_vector(subcell_dofs, cut_dof_idx);
-        level_set.zero_out_ghost_values();
-        if (project_subcell_distance(&subcell_dofs) > 0)
-          reinit_operation->set_prescribed_dofs(&subcell_dofs,
-                                                &level_set,
-                                                narrow_band_data.advected_points.subcell_coupling ==
-                                                  NarrowBandSubcellCoupling::prescribed);
-      }
-
+    // DG advection of the band (extension, advected layers): DG reinitialization of the cut cells
+    // with the interface penalty at the zero level set of the level set before the
+    // reinitialization
+    reinit_operation->set_surface_quadrature_function({});
     reinit_operation->set_initial_condition(level_set);
-
-    // Subcell distance: if most of the interface is unresolved, the penalty and the gradient terms
-    // of the reinitialization may conflict in many cells, and the fixed-point iteration may not
-    // converge. Outside of the cells of the subcell distance, the advected level set is kept in
-    // this case.
-    bool converged = true;
-    if (use_subcell_distance)
-      {
-        try
-          {
-            reinit_operation->solve();
-          }
-        catch (const ExcFixedPointDidNotConverge &)
-          {
-            converged = false;
-          }
-      }
-    else
-      reinit_operation->solve();
-
-    if (prescribe_subcell_distance)
-      reinit_operation->set_prescribed_dofs(nullptr, nullptr);
+    reinit_operation->solve();
 
     level_set.zero_out_ghost_values();
-    if (converged)
-      level_set.copy_locally_owned_data_from(reinit_operation->get_level_set());
-    else
-      Journal::print_line(scratch_data.get_pcout(0),
-                          "Warning: the reinitialization did not converge; the advected level set "
-                          "is kept outside of the cells of the subcell distance.",
-                          "narrow_band");
-
-    if (use_subcell_distance and not prescribe_subcell_distance)
-      project_subcell_distance(nullptr);
+    level_set.copy_locally_owned_data_from(reinit_operation->get_level_set());
   }
 
   template <int dim, typename number>
@@ -1192,66 +1229,106 @@ namespace MeltPoolDG::LevelSet
     cg.distribute_dofs(dof_handler_cut);
     cg.interpolate_from_discontinuous(dof_handler_cut, level_set);
 
-    // interface penalty term: advected interface points or the zero level set
+    // interface penalty term: usable interface points (cut cells without usable points: zero
+    // level set of the evaluated level set)
     typename NarrowBandContinuousReinitialization<dim, number>::SurfaceQuadratureFunction
       surface_quadrature_function;
-    if (interface_points and interface_points->is_located())
+    if (interface_points->is_located())
       surface_quadrature_function =
         [this](const typename dealii::Triangulation<dim>::cell_iterator &cell) {
           return interface_points->get_surface_quadrature(cell);
         };
 
-    const bool use_subcell_distance = interface_points and interface_points->is_located() and
-                                      narrow_band_data.advected_points.unresolved_cells ==
-                                        NarrowBandUnresolvedCells::subcell_distance;
-    const bool prescribe_subcell_distance =
-      use_subcell_distance and
-      narrow_band_data.advected_points.subcell_coupling == NarrowBandSubcellCoupling::prescribed;
+    // geometric redistancing: one projection of the signed distance with the penalty at the
+    // points (the subcell distance is part of the projection)
+    if (narrow_band_data.continuous_reinitialization.method ==
+        NarrowBandContinuousReinitializationMethod::geometric)
+      {
+        ScopedName                 sc_geometric("geometric_redistancing");
+        dealii::TimerOutput::Scope scope_geometric(scratch_data.get_timer(), sc_geometric);
+        const auto                 statistics =
+          cg.redistance_geometric(surface_quadrature_function,
+                                  interface_points->is_located() ? interface_points.get() : nullptr,
+                                  dof_handler_cut,
+                                  level_set,
+                                  narrow_band_data.continuous_reinitialization.penalty,
+                                  narrow_band_data.continuous_reinitialization.sign_margin,
+                                  narrow_band_data.advected_points.subcell_buffer,
+                                  narrow_band_data.advected_points.subcell_subdivisions);
+        scope_geometric.stop();
 
-    const auto project = [&]() {
-      const auto transfer = narrow_band_data.advected_points.subcell_transfer;
-      const auto statistics =
-        cg.project_subcell_distance(*interface_points,
-                                    dof_handler_cut,
-                                    level_set,
-                                    narrow_band_data.advected_points.subcell_buffer,
-                                    narrow_band_data.advected_points.subcell_subdivisions,
-                                    transfer);
-      if (statistics.n_cells + statistics.n_rejected_cells > 0)
-        Journal::print_line(scratch_data.get_pcout(1),
-                            "subcell distance (continuous): " + std::to_string(statistics.n_cells) +
-                              " unresolved cells " +
-                              (transfer == NarrowBandSubcellTransfer::interpolation ?
-                                 "interpolated, " :
-                                 "projected, ") +
-                              std::to_string(statistics.n_rejected_cells) +
-                              " rejected (sign check)",
-                            "narrow_band");
-      return statistics.n_cells;
-    };
+        std::ostringstream str;
+        str << "geometric reinitialization: " << statistics.n_dofs << " DoFs, "
+            << statistics.n_cells << " cells, " << statistics.n_subcell_cells << " subcell cells ("
+            << statistics.n_rejected_subcell_cells << " rejected), " << statistics.n_blended_cells
+            << " blended cells (" << statistics.n_sign_rounds << " rounds), max. change "
+            << std::scientific << std::setprecision(2) << statistics.max_change
+            << " h, max. |phi| at the points " << statistics.max_point_value
+            << " h (evaluated level set " << statistics.max_point_value_evaluated
+            << " h), max. search iterations " << statistics.max_search_iterations;
+        if (statistics.n_points_without_interface > 0)
+          str << ", " << statistics.n_points_without_interface << " points without interface";
+        Journal::print_line(scratch_data.get_pcout(1), str.str(), "narrow_band");
 
-    // Note: level_set holds the advected level set (sign check of the subcell distance) until it
-    // is overwritten at the end.
+        // trusted insertion: the blended cells and their vertex neighbors
+        last_reinitialization_failed = false;
+        untrusted_cells.assign(dof_handler_cut.get_triangulation().n_active_cells(), false);
+        const auto &blended = cg.get_blended_cells();
+        for (const auto &cell : dof_handler_cut.active_cell_iterators())
+          if (cell->is_locally_owned() and blended.size() > cell->active_cell_index() and
+              blended[cell->active_cell_index()])
+            for (const unsigned int v : cell->vertex_indices())
+              for (const auto &neighbor :
+                   dealii::GridTools::find_cells_adjacent_to_vertex(dof_handler_cut,
+                                                                    cell->vertex_index(v)))
+                untrusted_cells[neighbor->active_cell_index()] = true;
+
+        cg.interpolate_to_discontinuous(dof_handler_cut, level_set);
+        return;
+      }
+
+    // unresolved cells: L2-projection of the signed distance to the points, prescribed values of
+    // the reinitialization (level_set holds the evaluated level set for the sign check)
     bool keep_prescribed_dofs = false;
-    if (prescribe_subcell_distance)
-      keep_prescribed_dofs = project() > 0;
+    if (interface_points->is_located())
+      {
+        ScopedName                 sc_subcell("subcell_distance");
+        dealii::TimerOutput::Scope scope_subcell(scratch_data.get_timer(), sc_subcell);
+        const auto                 statistics =
+          cg.project_subcell_distance(*interface_points,
+                                      dof_handler_cut,
+                                      level_set,
+                                      narrow_band_data.advected_points.subcell_buffer,
+                                      narrow_band_data.advected_points.subcell_subdivisions);
+        if (statistics.n_cells + statistics.n_rejected_cells > 0)
+          Journal::print_line(scratch_data.get_pcout(1),
+                              "subcell distance (continuous): " +
+                                std::to_string(statistics.n_cells) +
+                                " unresolved cells projected, " +
+                                std::to_string(statistics.n_rejected_cells) +
+                                " rejected (sign check)",
+                              "narrow_band");
+        keep_prescribed_dofs = statistics.n_cells > 0;
+      }
 
+    ScopedName                 sc_iteration("fixed_point_iteration");
+    dealii::TimerOutput::Scope scope_iteration(scratch_data.get_timer(), sc_iteration);
     const auto statistics = cg.reinitialize(surface_quadrature_function, keep_prescribed_dofs);
+    scope_iteration.stop();
 
     std::ostringstream str;
     str << "continuous reinitialization: " << statistics.n_dofs << " DoFs, "
-        << statistics.n_iterations << " fixed-point iterations";
+        << statistics.n_iterations << " fixed-point iterations, max. update " << std::scientific
+        << std::setprecision(2) << statistics.max_update << " h";
     if (keep_prescribed_dofs)
       str << ", " << statistics.n_prescribed_dofs << " prescribed DoFs";
     Journal::print_line(scratch_data.get_pcout(1), str.str(), "narrow_band");
+    last_reinitialization_failed = not statistics.converged;
     if (not statistics.converged)
       Journal::print_line(scratch_data.get_pcout(0),
                           "Warning: the continuous reinitialization did not converge; the level "
                           "set before the reinitialization is kept.",
                           "narrow_band");
-
-    if (use_subcell_distance and not prescribe_subcell_distance)
-      project();
 
     cg.interpolate_to_discontinuous(dof_handler_cut, level_set);
   }
@@ -1260,7 +1337,30 @@ namespace MeltPoolDG::LevelSet
   void
   NarrowBandLevelSetOperation<dim, number>::close_interface()
   {
-    if (not continuous_reinitialization or not narrow_band_data.closed_interface_correction)
+    if (not continuous_reinitialization)
+      return;
+
+    // level set layers: margin of the level set on the outer faces of the stored cells (the zero
+    // level set must not reach them)
+    if (narrow_band_data.level_set_layers > 0 and is_semi_lagrangian())
+      {
+        const double margin = NarrowBand::compute_band_boundary_margin(scratch_data.get_mapping(),
+                                                                       dof_handler_cut,
+                                                                       level_set,
+                                                                       cell_signs);
+        std::ostringstream str;
+        str << "level set layers: min s phi on the outer faces " << std::scientific
+            << std::setprecision(2) << margin << " h";
+        Journal::print_line(scratch_data.get_pcout(1), str.str(), "narrow_band");
+        if (margin <= 0.)
+          Journal::print_line(scratch_data.get_pcout(0),
+                              "Warning: the zero level set reaches the outer faces of the level "
+                              "set layers (min s phi " +
+                                std::to_string(margin) + " h).",
+                              "narrow_band");
+      }
+
+    if (not narrow_band_data.closed_interface_correction)
       return;
 
     ScopedName                 sc("narrow_band::close_interface");
@@ -1607,6 +1707,13 @@ namespace MeltPoolDG::LevelSet
         str << " (" << n_small_cut_cells << " small)";
       }
 
+    // level set layers: the cells with the cut index are the stored cells
+    if (is_semi_lagrangian() and narrow_band_data.level_set_layers > 0)
+      str << " (" << n_cut_cells_of_stored_cells << " cut, "
+          << NarrowBand::n_cells_with_active_fe_index(dof_handler_band, NarrowBand::cut) -
+               n_cut_cells_of_stored_cells
+          << " layer cells)";
+
     if (is_semi_lagrangian())
       str << ", " << std::setw(6)
           << NarrowBand::n_cells_with_active_fe_index(dof_handler_band, NarrowBand::neighbor)
@@ -1629,7 +1736,9 @@ namespace MeltPoolDG::LevelSet
   NarrowBandLevelSetOperation<dim, number>::update_continuous_level_set()
   {
     if (continuous_level_set)
-      continuous_level_set->compute(level_set, is_semi_lagrangian() ? &cell_signs : nullptr);
+      continuous_level_set->compute(level_set,
+                                    tracks_cell_signs() ? &cell_signs : nullptr,
+                                    is_semi_lagrangian());
   }
 
   template <int dim, typename number>
@@ -1749,6 +1858,10 @@ namespace MeltPoolDG::LevelSet
   {
     update_restart_flags();
 
+    // interface points: owned points of the locally owned cells
+    if (interface_points)
+      interface_points->prepare_for_serialization(dof_handler_cut.get_triangulation());
+
     std::vector<const VectorType *> band_vectors;
     solution_history_band.apply([&](VectorType &vector) { band_vectors.push_back(&vector); });
 
@@ -1804,10 +1917,19 @@ namespace MeltPoolDG::LevelSet
           append_values(buffer, dealii::Vector<number>());
 
         // characteristic map: displacement on the candidate cells of the reference
-        if (has_reference_on_restart and characteristic_map)
+        const bool has_map = has_reference_on_restart and characteristic_map;
+        append_bytes(buffer, static_cast<std::uint8_t>(has_map ? 1 : 0));
+        if (has_map)
           {
             const std::vector<number> map_values = characteristic_map->get_cell_values(cell);
             append_values(buffer, dealii::Vector<number>(map_values.begin(), map_values.end()));
+          }
+
+        // interface points of the cell (owned by this process)
+        if (interface_points)
+          {
+            const std::vector<double> point_data = interface_points->get_restart_data(cell);
+            append_values(buffer, dealii::Vector<number>(point_data.begin(), point_data.end()));
           }
 
         return buffer;
@@ -1872,12 +1994,22 @@ namespace MeltPoolDG::LevelSet
         reference_values[index] = read_values<number>(position, end);
 
         // characteristic map (only written with the characteristic map)
-        if (position != end)
+        if (read_bytes<std::uint8_t>(position, end) != 0)
           {
             map_values[index] = read_values<number>(position, end);
             ++n_cells_with_map;
           }
+
+        // interface points of the cell
+        if (interface_points)
+          {
+            const auto point_data = read_values<number>(position, end);
+            interface_points->add_restart_data(
+              std::vector<double>(point_data.begin(), point_data.end()));
+          }
       });
+    if (interface_points)
+      interface_points->finish_restart();
 
     // DoF system of the restored cut cells and band (for the downstream neighbor activation with
     // the restored times of the activation)

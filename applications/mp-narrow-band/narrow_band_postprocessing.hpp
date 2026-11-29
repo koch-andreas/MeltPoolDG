@@ -42,13 +42,18 @@ namespace MeltPoolDG::LevelSet
    * @param vector_name Name of the level-set vector of the band in @p generic_data_out.
    * @param mpi_communicator MPI communicator.
    * @param label Label of the printed line.
+   * @param count_cells_with_interface Count the cells with the cut FE index, which contain a part
+   * of the zero level set of the vector, as cut cells, and all other cells of the band as neighbor
+   * cells (semi-Lagrangian band with NarrowBandData::level_set_layers, where the cut FE index
+   * also marks the cells of the layers).
    */
   template <int dim, typename number>
   void
   print_narrow_band_statistics(const GenericDataOut<dim, number> &generic_data_out,
                                const std::string                 &vector_name,
                                const MPI_Comm                     mpi_communicator,
-                               const std::string                 &label)
+                               const std::string                 &label,
+                               const bool count_cells_with_interface = false)
   {
     const auto &dof_handler = generic_data_out.get_dof_handler(vector_name);
 
@@ -56,12 +61,43 @@ namespace MeltPoolDG::LevelSet
                                      dealii::Utilities::MPI::this_mpi_process(mpi_communicator) ==
                                        0);
 
+    unsigned int n_cut_cells =
+      NarrowBand::n_cells_with_active_fe_index(dof_handler, NarrowBand::cut);
+    unsigned int n_other_cells =
+      NarrowBand::n_cells_with_active_fe_index(dof_handler, NarrowBand::neighbor) +
+      NarrowBand::n_cells_with_active_fe_index(dof_handler, NarrowBand::outer);
+    if (count_cells_with_interface)
+      {
+        const auto &level_set          = generic_data_out.get_vector(vector_name);
+        const bool  has_ghost_elements = level_set.has_ghost_elements();
+        if (not has_ghost_elements)
+          level_set.update_ghost_values();
+
+        // Note: the quadrature generator keeps a pointer to the quadrature collection.
+        const dealii::hp::QCollection<1>                      q_collection(dealii::QGauss<1>(2));
+        dealii::NonMatching::DiscreteQuadratureGenerator<dim> quadrature_generator(q_collection,
+                                                                                   dof_handler,
+                                                                                   level_set);
+        unsigned int                                          n_cells_with_interface = 0;
+        for (const auto &cell : dof_handler.active_cell_iterators())
+          if (cell->is_locally_owned() and cell->active_fe_index() == NarrowBand::cut)
+            {
+              quadrature_generator.generate(cell);
+              if (quadrature_generator.get_surface_quadrature().size() > 0)
+                ++n_cells_with_interface;
+            }
+        n_cells_with_interface =
+          dealii::Utilities::MPI::sum(n_cells_with_interface, mpi_communicator);
+        n_other_cells += n_cut_cells - n_cells_with_interface;
+        n_cut_cells = n_cells_with_interface;
+
+        if (not has_ghost_elements)
+          level_set.zero_out_ghost_values();
+      }
+
     std::ostringstream str;
     str << "t = " << std::scientific << std::setprecision(4) << generic_data_out.get_time() << ": "
-        << NarrowBand::n_cells_with_active_fe_index(dof_handler, NarrowBand::cut) << " cut cells, "
-        << NarrowBand::n_cells_with_active_fe_index(dof_handler, NarrowBand::neighbor) +
-             NarrowBand::n_cells_with_active_fe_index(dof_handler, NarrowBand::outer)
-        << " neighbor cells";
+        << n_cut_cells << " cut cells, " << n_other_cells << " neighbor cells";
     Journal::print_line(pcout, str.str(), label);
   }
 
@@ -326,6 +362,9 @@ namespace MeltPoolDG::LevelSet
    * corresponding error.
    * @param mpi_communicator MPI communicator.
    * @param label Label of the printed lines.
+   * @param only_cells_with_interface Evaluate the volume errors only on the cells with DoFs, which
+   * contain a part of the discrete interface (e.g., the cut cells among the stored cells of the
+   * semi-Lagrangian band with NarrowBandData::level_set_layers).
    */
   template <int dim, typename number>
   void
@@ -334,7 +373,8 @@ namespace MeltPoolDG::LevelSet
                            const dealii::Function<dim, number> &exact_signed_distance,
                            const number                         exact_interface_measure,
                            const MPI_Comm                       mpi_communicator,
-                           const std::string                   &label)
+                           const std::string                   &label,
+                           const bool                           only_cells_with_interface = false)
   {
     const auto &dof_handler = generic_data_out.get_dof_handler(vector_name);
     const auto &level_set   = generic_data_out.get_vector(vector_name);
@@ -378,6 +418,13 @@ namespace MeltPoolDG::LevelSet
         if (not cell->is_locally_owned() or cell->get_fe().n_dofs_per_cell() == 0)
           continue;
 
+        // interface quadrature (cells without interface are skipped for the volume errors, if
+        // only_cells_with_interface is set)
+        quadrature_generator.generate(cell);
+        const auto &surface_quadrature = quadrature_generator.get_surface_quadrature();
+        if (only_cells_with_interface and surface_quadrature.size() == 0)
+          continue;
+
         // volume errors
         hp_fe_values.reinit(cell);
         const auto &fe_values = hp_fe_values.get_present_fe_values();
@@ -398,8 +445,6 @@ namespace MeltPoolDG::LevelSet
           }
 
         // interface errors
-        quadrature_generator.generate(cell);
-        const auto &surface_quadrature = quadrature_generator.get_surface_quadrature();
         if (surface_quadrature.size() == 0)
           continue;
 

@@ -91,46 +91,6 @@ namespace MeltPoolDG::LevelSet
               // interface
               interface_faces)
 
-  BETTER_ENUM(NarrowBandReinitializationInterface,
-              char,
-              // zero level set of the level set before the reinitialization
-              zero_level_set,
-              // points of the interface, which are seeded on the initial zero level set and
-              // advected with the velocity (front tracking, see NarrowBandInterfacePoints)
-              advected_points)
-
-  BETTER_ENUM(NarrowBandUnresolvedCells,
-              char,
-              // reinitialization with the zero level set of the advected level set in the penalty
-              // term (cut cells without usable points)
-              zero_level_set,
-              // L2-projection of the signed distance to the advected points evaluated at
-              // sub-cell quadrature points (see
-              // NarrowBandInterfacePoints::project_signed_distance())
-              subcell_distance)
-
-  BETTER_ENUM(NarrowBandSubcellCoupling,
-              char,
-              // the projection replaces the reinitialized level set in the unresolved cells after
-              // the reinitialization
-              overwrite,
-              // the projection is computed before the reinitialization, which keeps it as
-              // prescribed values in the unresolved cells and couples the adjacent cells to them
-              // by the SIPG face terms
-              prescribed,
-              // as prescribed, but without the face terms between the projected and the other
-              // cells (natural boundary condition of the other cells at these faces)
-              excluded)
-
-  BETTER_ENUM(NarrowBandSubcellTransfer,
-              char,
-              // L2-projection of the signed distance evaluated at the points of the iterated Gauss
-              // quadrature (resolves the kink of the distance inside the cells)
-              projection,
-              // nodal interpolation: the signed distance evaluated at the nodes of the cells
-              // (continuous level set space only)
-              interpolation)
-
   BETTER_ENUM(NarrowBandLevelSetSpace,
               char,
               // discontinuous level set (FE_DGQ) on the cut cells
@@ -139,15 +99,16 @@ namespace MeltPoolDG::LevelSet
               // in the continuous space (see NarrowBandContinuousReinitialization)
               continuous)
 
-  BETTER_ENUM(NarrowBandPointInsertion,
+  BETTER_ENUM(NarrowBandContinuousReinitializationMethod,
               char,
-              // new points in the gaps of the point set from the zero level set of the advected
-              // level set (before the reinitialization)
-              advected_level_set,
-              // new points in the gaps of the point set from the zero level set of the level set
-              // at the end of the time step (after the reinitialization, the subcell distance and
-              // the closed-interface correction)
-              final_level_set)
+              // elliptic reinitialization (fixed-point iteration of Basting & Kuzmin) with the
+              // interface penalty at the points and the subcell distance as Dirichlet data
+              elliptic,
+              // geometric redistancing: L2-projection of the signed distance to the zero level
+              // set of the evaluated level set (closest-point search) with the interface penalty
+              // at the points, one linear system (see
+              // NarrowBandContinuousReinitialization::redistance_geometric())
+              geometric)
 
   BETTER_ENUM(NarrowBandSubcyclingCharacteristics,
               char,
@@ -181,6 +142,17 @@ namespace MeltPoolDG::LevelSet
               after_reinitialization,
               // the layers of the advected band are redistanced in every time step
               every_time_step)
+
+  BETTER_ENUM(NarrowBandReconstructionProjection,
+              char,
+              // cell-wise projection of the distance onto the polynomials of each cell with the
+              // penalty term on the zero level set of the cell itself (no coupling between cells)
+              cellwise,
+              // global projection onto the continuous polynomials (FE_Q) on all cells of the band
+              // with the penalty term on the zero level sets of all cut cells, followed by the
+              // interpolation into the discontinuous space (couples the pieces of the interface of
+              // neighboring cells, which are thus averaged instead of kept)
+              continuous)
 
   BETTER_ENUM(NarrowBandGhostPenaltyFaces,
               char,
@@ -424,6 +396,58 @@ namespace MeltPoolDG::LevelSet
       /// Displacement (sum of max |u| dt), after which the reconstruction is performed; zero:
       /// in every time step. In the other time steps, the band is only advected.
       number displacement = 0.;
+
+      /// Eikonal error ||grad phi| - 1|_{L2} on the cut cells, above which the reconstruction is
+      /// performed in addition to the displacement criterion; zero: not used.
+      number eikonal_threshold = 0.;
+
+      /// Projection of the reconstructed distance onto the level-set space.
+      NarrowBandReconstructionProjection projection = NarrowBandReconstructionProjection::cellwise;
+
+      /// Number of subdivisions per direction of the iterated Gauss quadrature (p+1 points per
+      /// subdivision), at which the distance is sampled for the continuous projection.
+      unsigned int subdivisions = 2;
+
+      /// Lower and upper bound of the smooth transition of the continuous projection between the
+      /// signed and the opened distance relative to the radius r = thickness h / 2 of the opening:
+      /// the signed distance is kept where the opening changes it by less than lower * r, the
+      /// opened distance is used where it changes it by more than upper * r; the penalty weight
+      /// of the interface points follows the same transition.
+      number transition_lower = 0.25;
+      number transition_upper = 0.75;
+
+      /// Margin relative to the cell size: in the continuous projection, a cell with a single
+      /// sign of the target distance must not change its sign (and a cut cell must not change it
+      /// at points, at which the target distance exceeds this margin); violations are corrected
+      /// by an additional penalty towards the target in these cells and, if this is not
+      /// sufficient, by a shift of the polynomial of the cell.
+      number sign_margin = 0.1;
+
+      /// Thickness-dependent pinning of the continuous projection: the penalty weight of a point
+      /// of the discrete interface decreases smoothly from one at the local thickness (of the
+      /// phase or of the gap, estimated by probes along the normal) upper * h to zero at
+      /// lower * h, i.e., features, which are too thin to be represented by the polynomials, are
+      /// not pinned and are only fitted by the projection of the distance. Disabled for
+      /// upper = 0.
+      number pinning_thickness_lower = 1.;
+      number pinning_thickness_upper = 0.;
+
+      /// Consensus pinning of the continuous projection: the interface penalty acts at the points
+      /// of the zero level set of a first projection without penalty, projected onto the discrete
+      /// interface (instead of at the points of the zero level sets of all cut cells, which may
+      /// disagree near faces and corners).
+      bool consensus_pinning = false;
+
+      /// Maximum number of correction iterations of the sign check of the continuous projection.
+      unsigned int max_sign_iterations = 3;
+
+      /// Solve the linear system of the continuous projection with a sparse direct solver
+      /// (Trilinos Amesos) instead of CG with a Jacobi preconditioner (robust for large penalty
+      /// factors, but not scalable).
+      bool direct_solver = false;
+
+      /// Relative tolerance of the CG solver of the continuous projection.
+      number solver_tolerance = 1e-12;
     } geometric_reconstruction;
 
     /// Face neighbors of the cut cells, which are activated as neighbor cells of the band
@@ -453,8 +477,10 @@ namespace MeltPoolDG::LevelSet
 
     /// Continuous level set space: closed-interface correction after each time step, i.e., the
     /// level set takes the sign of the neighbor cell on all faces between the cut cells and the
-    /// cells, which are not cut (see NarrowBandContinuousReinitialization::close_interface()).
-    bool closed_interface_correction = true;
+    /// cells, which are not cut (see NarrowBandContinuousReinitialization::close_interface()). Not
+    /// needed with level_set_layers (default), whose outer faces are one cell away from the
+    /// interface.
+    bool closed_interface_correction = false;
 
     /// Closed-interface correction: cells, which are not cut, behind faces, on which the level set
     /// does not have their sign, are added to the cut cells (with the level set of the
@@ -464,6 +490,16 @@ namespace MeltPoolDG::LevelSet
     /// Closed-interface correction: minimum of the level set relative to the cell size on a
     /// lifted face (distance of the corrected interface from the face).
     number closed_interface_offset = 0.01;
+
+    /// Semi-Lagrangian band: number of layers of vertex neighbors of the cut cells, on which the
+    /// level set is stored, evaluated and reinitialized together with the cut cells. The outer
+    /// faces of the stored cells are then at least this number of cells away from the interface,
+    /// such that the zero level set stays inside of the stored cells without the closed-interface
+    /// correction (the minimum of s phi on the outer faces is printed as a diagnostic). The
+    /// candidate cells, the reference and the characteristic map are enlarged accordingly. Zero:
+    /// the level set is only stored on the cut cells (then, the closed-interface correction should
+    /// be enabled). Only used for the semi-Lagrangian band.
+    unsigned int level_set_layers = 1;
 
     /// Semi-Lagrangian band: sub-cycling of the level-set update. If positive, the level set of a
     /// time step is evaluated from the last reference level set at the foot points of the nodes
@@ -482,23 +518,15 @@ namespace MeltPoolDG::LevelSet
     NarrowBandSubcyclingCharacteristics level_set_update_characteristics =
       NarrowBandSubcyclingCharacteristics::integration;
 
-    /// Interface, at which the reinitialization on the cut cells enforces phi = 0 weakly
-    /// (interface penalty term): the zero level set of the level set before the reinitialization
-    /// or points of the interface, which are seeded on the initial zero level set and advected
-    /// with the velocity independently of the level set (front tracking with local seeding in
-    /// the gaps of the point set and merging in cells with too many points, see
-    /// NarrowBandInterfacePoints). In the latter case, the zero level set is used in the cut
-    /// cells without usable points.
-    NarrowBandReinitializationInterface reinitialization_interface =
-      NarrowBandReinitializationInterface::zero_level_set;
-
     /// Reinitialize the level-set field on the cut cells every n-th time step. A value of zero
-    /// disables the frequency-based reinitialization.
+    /// disables the frequency-based reinitialization. The semi-Lagrangian band is reinitialized at
+    /// every update of the reference (1, the default, required), see
+    /// NarrowBandLevelSetOperation::reinitialize_continuous().
     unsigned int reinitialization_frequency = 1;
 
     /// Reinitialize the level-set field on the cut cells, if the eikonal error
     /// sqrt(int_cut (|grad phi| - 1)^2 dx / |cut cells|) exceeds this value. A value of zero
-    /// disables the error-based reinitialization.
+    /// disables the error-based reinitialization (not for the semi-Lagrangian band).
     number reinitialization_eikonal_threshold = 0.0;
 
     /// Reinitialize the level-set field on the cut cells, once the displacement of the interface
@@ -509,8 +537,8 @@ namespace MeltPoolDG::LevelSet
     /// reinitialization.
     number reinitialization_displacement = 0.0;
 
-    /// Parameters of the advected interface points (reinitialization interface =
-    /// advected_points, see NarrowBandInterfacePoints).
+    /// Parameters of the interface points of the semi-Lagrangian band (see
+    /// NarrowBandInterfacePoints).
     struct AdvectedPoints
     {
       /// Distance relative to the cell size, below which points of opposite orientation are not
@@ -534,7 +562,7 @@ namespace MeltPoolDG::LevelSet
       /// Number n of Gauss points per direction of the surface quadrature, at which the points are
       /// seeded on the initial zero level set and inserted into gaps of the point set (0: n = p +
       /// 1). It also sets the minimum distance h / n of an inserted point to all points and the
-      /// maximum number 2 n^(dim-1) of points per cell before merging.
+      /// minimum spacing h / (3 n) of the points.
       unsigned int points_per_direction = 0;
 
       /**
@@ -547,19 +575,8 @@ namespace MeltPoolDG::LevelSet
         return points_per_direction > 0 ? points_per_direction : fe_degree + 1;
       }
 
-      /// Level set, from whose zero level set new points are inserted into the gaps of the point
-      /// set: the advected level set or the level set at the end of the time step (after the
-      /// reinitialization and the closed-interface correction).
-      NarrowBandPointInsertion point_insertion = NarrowBandPointInsertion::final_level_set;
-
-      /// Conservative insertion: the weights of the cells with new points are scaled, such that
-      /// the sum of the weights of each cell is conserved (see
-      /// NarrowBandInterfacePoints::conserve_cell_weights()).
-      bool conservative_insertion = true;
-
-      /// Treatment of the cut cells with unresolved points (points of opposite orientation closer
-      /// than the unresolved distance) and of the cut cells within the buffer around them.
-      NarrowBandUnresolvedCells unresolved_cells = NarrowBandUnresolvedCells::zero_level_set;
+      /// Radius of the patches of the subcell distance relative to h / n.
+      number patch_radius = 0.75;
 
       /// Subcell distance: distance relative to the cell size, within which the cells around
       /// unresolved points are projected (buffer).
@@ -569,23 +586,55 @@ namespace MeltPoolDG::LevelSet
       /// of the L2-projection.
       unsigned int subcell_subdivisions = 4;
 
-      /// Subcell distance: coupling of the projected cells to the reinitialization of the other
-      /// cut cells.
-      NarrowBandSubcellCoupling subcell_coupling = NarrowBandSubcellCoupling::overwrite;
+      /// Insertion of new points only from the trustworthy parts of the zero level set: not in
+      /// the cells closer than subcell_buffer h to an unresolved point (level set of the subcell
+      /// distance), not in the cells blended by the geometric reinitialization and their vertex
+      /// neighbors, not in the cut cells without usable points (zero level set without the support
+      /// of points), not at all after a failed elliptic reinitialization (level set before the
+      /// reinitialization), and no point, which would be unresolved itself. The gaps there are
+      /// filled in a later update (by the gap interpolation or from the level set).
+      bool trusted_insertion = true;
 
-      /// Subcell distance: representation of the signed distance in the finite element space,
-      /// L2-projection with the iterated Gauss quadrature or nodal interpolation (continuous
-      /// level set space only).
-      NarrowBandSubcellTransfer subcell_transfer = NarrowBandSubcellTransfer::projection;
+      /// Gap filling by interpolation (2D): gaps between two neighboring points along the
+      /// interface, which are closer than this value times the cell size, are filled by the cubic
+      /// Hermite interpolation between the points (positions and normal vectors) instead of the
+      /// zero level set; the remaining gaps are filled from the zero level set (zero: no
+      /// interpolation). The ghost distance of the points is at least this value plus one cell.
+      number gap_interpolation_distance = 3.;
 
-      /// Subcell distance: in a cell, whose points all have the same orientation, the distance is
-      /// only computed to the points of this orientation (branch of the cell).
-      bool subcell_orientation_filter = false;
+      /// Maximum angle (in degrees, between 0 and 90) between the normal vectors of the two
+      /// neighboring points of a gap filled by interpolation; gaps in more strongly curved parts
+      /// are filled from the zero level set.
+      number gap_interpolation_max_angle = 75.;
 
-      /// Subcell distance: dimensionless penalty parameter of the zero level set at the points of
-      /// a projected cell with one branch of the interface (pinned projection, zero: off).
-      number subcell_pinning_penalty = 0.;
+      /// Insertion of new points from the zero level set into the gaps, which the gap
+      /// interpolation does not fill (ends of chains of points, parts of the interface without
+      /// points). If false, the gaps are only filled by the interpolation between points, and the
+      /// parts of the interface without points are represented by the level set (penalty at the
+      /// Gauss points of the zero level set of the evaluated level set).
+      bool level_set_insertion = false;
+
     } advected_points;
+
+    /// Reinitialization of the continuous level set of the semi-Lagrangian band at each update of
+    /// the reference (see NarrowBandContinuousReinitialization).
+    struct ContinuousReinitialization
+    {
+      /// Method: geometric (projection of the signed distance with the penalty at the points, see
+      /// NarrowBandContinuousReinitialization::redistance_geometric()) or elliptic (fixed-point
+      /// iteration with the parameters of the subsection reinitialization).
+      NarrowBandContinuousReinitializationMethod method =
+        NarrowBandContinuousReinitializationMethod::geometric;
+
+      /// Geometric redistancing: dimensionless penalty gamma of the interface term
+      /// gamma h sum_q w_q phi(x_q)^2 at the points relative to the L2 term.
+      number penalty = 100.;
+
+      /// Geometric redistancing: the sign of the redistanced level set is checked against the
+      /// evaluated level set at the points, at which the magnitude of the evaluated level set
+      /// exceeds this value times the cell size.
+      number sign_margin = 0.1;
+    } continuous_reinitialization;
 
     /// Continuous level-set field on the cut cells, which is computed after each time step by the
     /// constrained L2-projection of the DG level set, and the normal vector and the curvature
@@ -601,7 +650,9 @@ namespace MeltPoolDG::LevelSet
       number interface_penalty = 100.0;
 
       /// Enforce the signs of the cells, which are not cut, on the continuous level set, i.e., its
-      /// zero level set does not leave the cut cells (requires NarrowBandType::semi_lagrangian, see
+      /// zero level set does not leave the cut cells (requires the tracked signs of the cells:
+      /// NarrowBandType::semi_lagrangian or NarrowBandType::advected_layers with
+      /// NarrowBandRedistancing::signed_distance or scaled_signed_distance, see
       /// NarrowBandContinuousLevelSet).
       bool sign_constraints = false;
 

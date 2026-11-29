@@ -14,16 +14,20 @@
 #include <deal.II/numerics/rtree.h>
 
 #include <meltpooldg/level_set/narrow_band_closest_point_tools.hpp>
+#include <meltpooldg/level_set/narrow_band_interface_search.hpp>
 #include <meltpooldg/level_set/narrow_band_semi_lagrangian_advection.hpp>
 #include <meltpooldg/level_set/narrow_band_utilities.hpp>
 #include <meltpooldg/utilities/journal.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <iomanip>
 #include <iterator>
 #include <limits>
+#include <map>
 #include <sstream>
+#include <unordered_map>
 #include <vector>
 
 namespace MeltPoolDG::LevelSet
@@ -108,159 +112,37 @@ namespace MeltPoolDG::LevelSet
     AssertThrow(fe_cut.n_dofs_per_cell() > 0,
                 dealii::ExcMessage("The semi-Lagrangian advection requires the cut DoFHandler."));
 
-    const unsigned int            fe_degree = fe_cut.degree;
-    const unsigned int            n_dofs    = fe_cut.n_dofs_per_cell();
-    const TensorProductBasis<dim> basis(fe_cut);
-    const MPI_Comm                mpi_comm = dof_handler_cut.get_mpi_communicator();
+    const unsigned int n_dofs   = fe_cut.n_dofs_per_cell();
+    const MPI_Comm     mpi_comm = dof_handler_cut.get_mpi_communicator();
 
-    // 1) Data of the locally owned cut cells (cell size, origin, Jacobian, DoF values and
-    // quadrature points of the interface), packed into a vector.
-    std::vector<double> local_data;
-    {
-      const bool update_ghosts = not level_set_cut.has_ghost_elements();
-      if (update_ghosts)
-        level_set_cut.update_ghost_values();
-
-      const dealii::hp::QCollection<1> q_collection(dealii::QGauss<1>(fe_degree + 1));
-      dealii::NonMatching::DiscreteQuadratureGenerator<dim> quadrature_generator(q_collection,
-                                                                                 dof_handler_cut,
-                                                                                 level_set_cut);
-      dealii::Vector<number>                                values(n_dofs);
-
-      for (const auto &cell : dof_handler_cut.active_cell_iterators())
-        {
-          if (not cell->is_locally_owned() or cell->get_fe().n_dofs_per_cell() == 0)
-            continue;
-
-          quadrature_generator.generate(cell);
-          const auto &points = quadrature_generator.get_surface_quadrature().get_points();
-
-          const AffineCellMap<dim> map(cell);
-          cell->get_dof_values(level_set_cut, values);
-
-          local_data.push_back(map.cell_size);
-          for (unsigned int d = 0; d < dim; ++d)
-            local_data.push_back(map.origin[d]);
-          for (unsigned int i = 0; i < dim; ++i)
-            for (unsigned int j = 0; j < dim; ++j)
-              local_data.push_back(map.jacobian[i][j]);
-          for (unsigned int i = 0; i < n_dofs; ++i)
-            local_data.push_back(values[i]);
-          local_data.push_back(points.size());
-          for (const auto &unit_point : points)
-            {
-              const dealii::Point<dim> point = map.to_real(unit_point);
-              for (unsigned int d = 0; d < dim; ++d)
-                local_data.push_back(point[d]);
-            }
-        }
-
-      if (update_ghosts)
-        level_set_cut.zero_out_ghost_values();
-    }
-
-    // 2) Data of all cut cells of all processes, bounding boxes of the cut cells and quadrature
-    // points of the interface.
-    std::vector<CutCellData<dim, number>>                                  cut_cells;
-    std::vector<std::pair<dealii::Point<dim>, unsigned int>>               interface_points;
-    std::vector<std::pair<dealii::BoundingBox<dim, double>, unsigned int>> boxes;
-    for (const auto &data_of_process : dealii::Utilities::MPI::all_gather(mpi_comm, local_data))
-      for (std::size_t k = 0; k < data_of_process.size();)
-        {
-          const double       cell_size = data_of_process[k++];
-          dealii::Point<dim> origin;
-          for (unsigned int d = 0; d < dim; ++d)
-            origin[d] = data_of_process[k++];
-          dealii::Tensor<2, dim> jacobian;
-          for (unsigned int i = 0; i < dim; ++i)
-            for (unsigned int j = 0; j < dim; ++j)
-              jacobian[i][j] = data_of_process[k++];
-
-          CutCellData<dim, number> cut_cell{AffineCellMap<dim>(origin, jacobian, cell_size),
-                                            dealii::Vector<number>(n_dofs),
-                                            {}};
-          for (unsigned int i = 0; i < n_dofs; ++i)
-            cut_cell.values[i] = data_of_process[k++];
-
-          const unsigned int n_points = static_cast<unsigned int>(data_of_process[k++]);
-          for (unsigned int q = 0; q < n_points; ++q)
-            {
-              dealii::Point<dim> point;
-              for (unsigned int d = 0; d < dim; ++d)
-                point[d] = data_of_process[k++];
-              cut_cell.interface_points.push_back(point);
-              interface_points.emplace_back(point, cut_cells.size());
-            }
-
-          // bounding box of the parallelepiped (slightly enlarged)
-          dealii::Point<dim> lower = origin, upper = origin;
-          for (unsigned int v = 0; v < dealii::GeometryInfo<dim>::vertices_per_cell; ++v)
-            {
-              dealii::Point<dim> unit_vertex;
-              for (unsigned int d = 0; d < dim; ++d)
-                unit_vertex[d] = (v >> d) & 1U;
-              const dealii::Point<dim> vertex = cut_cell.map.to_real(unit_vertex);
-              for (unsigned int d = 0; d < dim; ++d)
-                {
-                  lower[d] = std::min(lower[d], vertex[d]);
-                  upper[d] = std::max(upper[d], vertex[d]);
-                }
-            }
-          dealii::BoundingBox<dim, double> box(std::make_pair(lower, upper));
-          box.extend(1e-10 * cell_size);
-          boxes.emplace_back(box, cut_cells.size());
-
-          cut_cells.emplace_back(std::move(cut_cell));
-        }
+    // cut cells of all processes in the region of the locally owned candidate cells, enlarged by
+    // the search radius of the foot points (the displacement since the reference is below one
+    // cell, and the closest points on the interface are searched among the nearest quadrature
+    // points, which are within a few cells of the foot point)
+    const NarrowBandInterfaceSearch<dim, number> interface_search(dof_handler_cut,
+                                                                  level_set_cut,
+                                                                  dof_handler_band,
+                                                                  search_radius_factor);
+    const auto                                  &cut_cells = interface_search.get_cut_cells();
+    const auto                                  &basis     = interface_search.get_basis();
 
     Statistics statistics;
 
-    if (interface_points.empty())
+    // no interface on any process (consistent on all processes, which take part in the
+    // collective communication below)
+    if (not interface_search.has_global_interface())
       return statistics;
 
-    const auto box_tree   = dealii::pack_rtree(boxes);
-    const auto point_tree = dealii::pack_rtree(interface_points);
-
-    // number of nearest quadrature points of the interface, whose cut cells are candidates of the
-    // closest-point search
-    constexpr unsigned int n_nearest_points =
-      NarrowBand::internal::n_nearest_interface_points<dim>();
-
-    std::vector<std::pair<dealii::Point<dim>, unsigned int>>               nearest_points;
-    std::vector<std::pair<dealii::BoundingBox<dim, double>, unsigned int>> containing_boxes;
-    std::vector<unsigned int>                                              candidates;
-
     // closest point on the interface: first-order Taylor expansion of the level set from the
-    // closest point y and the scaled distance |grad phi(y)| d, where d = |x - y| + |phi(y)| /
-    // |grad phi(y)| is the estimate of the distance of the closest-point search. Both coincide for
-    // a converged closest point; at an open end of the discrete interface, the Taylor expansion
-    // vanishes on the continuation of the tangent, while the distance to the end point does not.
+    // closest point y (its sign is used, if the sign of the cell is unknown) and the distance
+    // d = |x - y| + |phi(y)| / |grad phi(y)| (estimate of the closest-point search). The distance
+    // is not scaled by |grad phi(y)|: the reference is a signed distance (it is redistanced at
+    // every update), and where it is not, e.g., on the interface of a filament thinner than about
+    // two cells (|grad phi| between 0.7 and 1.7), the scaling would carry this error to all nodes,
+    // whose foot points leave the cut cells.
     const auto closest_point = [&](const dealii::Point<dim> &x) {
-      nearest_points.clear();
-      point_tree.query(boost::geometry::index::nearest(x, n_nearest_points),
-                       std::back_inserter(nearest_points));
-
-      candidates.clear();
-      for (const auto &point : nearest_points)
-        candidates.push_back(point.second);
-      std::sort(candidates.begin(), candidates.end());
-      candidates.erase(std::unique(candidates.begin(), candidates.end()), candidates.end());
-
-      number taylor_value = 0., scaled_distance = 0.;
-      number min_distance = std::numeric_limits<number>::max();
-      for (const unsigned int c : candidates)
-        {
-          const auto [y, distance, n_iterations] = search_closest_point(basis, cut_cells[c], x);
-          (void)n_iterations;
-          if (distance < min_distance)
-            {
-              min_distance                 = distance;
-              const auto [value, gradient] = evaluate(basis, cut_cells[c], y);
-              taylor_value                 = value + gradient * (x - y);
-              scaled_distance              = gradient.norm() * distance;
-            }
-        }
-      return std::make_pair(taylor_value, scaled_distance);
+      const auto result = interface_search.closest_point(x);
+      return std::make_pair(result.value + result.gradient * (x - result.point), result.distance);
     };
 
     const auto is_inside = [](const dealii::Point<dim> &unit_point, const double tolerance) {
@@ -275,7 +157,28 @@ namespace MeltPoolDG::LevelSet
     const auto vertex_to_cells =
       dealii::GridTools::vertex_to_cell_map(dof_handler_band.get_triangulation());
 
-    // 3) Evaluation of the back-traced level set at the nodes of the locally owned candidate cells
+    // 3) Evaluation of the back-traced level set at the nodes of the locally owned candidate cells.
+    // The foot point and the value of a node shared by several cells are the same (continuous
+    // level set and characteristic map): each node is evaluated once (cache of the values by the
+    // rounded coordinates of the node).
+    double min_cell_size = std::numeric_limits<double>::max();
+    for (const auto &cell : dof_handler_band.active_cell_iterators())
+      if (cell->is_locally_owned() and cell->get_fe().n_dofs_per_cell() > 0)
+        min_cell_size = std::min(min_cell_size, cell->minimum_vertex_distance());
+    const double node_resolution = 1e-6 * min_cell_size;
+    struct NodeHash
+    {
+      std::size_t
+      operator()(const std::array<long long, dim> &key) const
+      {
+        std::size_t hash = 0;
+        for (const auto k : key)
+          hash = hash * 1000003u ^ std::hash<long long>()(k);
+        return hash;
+      }
+    };
+    std::unordered_map<std::array<long long, dim>, number, NodeHash> node_values;
+
     for (const auto &cell : dof_handler_band.active_cell_iterators())
       {
         if (not cell->is_locally_owned() or cell->get_fe().n_dofs_per_cell() == 0)
@@ -285,6 +188,10 @@ namespace MeltPoolDG::LevelSet
                       cell->get_fe().n_dofs_per_cell() == n_dofs,
                     dealii::ExcMessage("The semi-Lagrangian advection requires the same nodal "
                                        "element on all candidate cells."));
+        AssertThrow(interface_search.has_interface(),
+                    dealii::ExcMessage(
+                      "No cut cells in the region of the candidate cells of this "
+                      "process (search radius of the semi-Lagrangian advection)."));
 
         const auto              &unit_support_points = cell->get_fe().get_unit_support_points();
         const AffineCellMap<dim> map(cell);
@@ -299,7 +206,16 @@ namespace MeltPoolDG::LevelSet
 
         for (unsigned int i = 0; i < n_dofs; ++i)
           {
-            const dealii::Point<dim> x      = map.to_real(unit_support_points[i]);
+            const dealii::Point<dim>   x = map.to_real(unit_support_points[i]);
+            std::array<long long, dim> key;
+            for (unsigned int d = 0; d < dim; ++d)
+              key[d] = std::llround(x[d] / node_resolution);
+            if (const auto node = node_values.find(key); node != node_values.end())
+              {
+                values[i] = node->second;
+                continue;
+              }
+
             const dealii::Point<dim> x_foot = foot_point(cell, unit_support_points[i], x);
 
             ++statistics.n_nodes;
@@ -309,25 +225,7 @@ namespace MeltPoolDG::LevelSet
             // (a) foot point in a cut cell: polynomial of the cut cell. On the common boundary of
             // several cut cells, the cell of the node is preferred: the level set may jump across
             // the faces, and a vanishing displacement reproduces the old polynomial.
-            containing_boxes.clear();
-            box_tree.query(boost::geometry::index::intersects(x_foot),
-                           std::back_inserter(containing_boxes));
-
-            int located_cell = -1;
-            for (const auto &box : containing_boxes)
-              {
-                const auto &cut_cell = cut_cells[box.second];
-                if (not is_inside(cut_cell.map.to_unit(x_foot), 1e-10))
-                  continue;
-
-                if (located_cell < 0)
-                  located_cell = box.second;
-                if (cut_cell.map.origin.distance(map.origin) < 1e-10 * map.cell_size)
-                  {
-                    located_cell = box.second;
-                    break;
-                  }
-              }
+            const int located_cell = interface_search.locate(x_foot, map.origin, map.cell_size);
             if (located_cell >= 0)
               {
                 const auto            &cut_cell = cut_cells[located_cell];
@@ -335,14 +233,15 @@ namespace MeltPoolDG::LevelSet
                 dealii::Tensor<1, dim> gradient;
                 basis.evaluate(
                   cut_cell.values, cut_cell.map.to_unit(x_foot), value, gradient, nullptr);
-                values[i] = value;
+                values[i]        = value;
+                node_values[key] = value;
                 continue;
               }
 
             // (b) foot point in a cell, which is not cut: distance to the interface with the sign
             // of the cell
             ++statistics.n_nodes_outside;
-            const auto [taylor_value, scaled_distance] = closest_point(x_foot);
+            const auto [taylor_value, distance] = closest_point(x_foot);
 
             int sign = 0;
             for (const auto &other : neighborhood)
@@ -356,10 +255,11 @@ namespace MeltPoolDG::LevelSet
               {
                 // not located or unknown sign: sign of the Taylor expansion
                 ++statistics.n_nodes_not_located;
-                values[i] = (taylor_value >= 0. ? 1. : -1.) * scaled_distance;
+                values[i] = (taylor_value >= 0. ? 1. : -1.) * distance;
               }
             else
-              values[i] = sign * scaled_distance;
+              values[i] = sign * distance;
+            node_values[key] = values[i];
           }
 
         cell->set_dof_values(values, level_set_band);

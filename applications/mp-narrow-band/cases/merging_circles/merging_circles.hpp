@@ -283,10 +283,13 @@ namespace MeltPoolDG::Simulation::MergingCircles
       const auto exact_solution = create_exact_solution();
       exact_solution->set_time(generic_data_out.get_time());
 
-      LevelSet::print_narrow_band_statistics<dim, number>(generic_data_out,
-                                                          "level_set_band",
-                                                          this->mpi_communicator,
-                                                          "merging_circles");
+      LevelSet::print_narrow_band_statistics<dim, number>(
+        generic_data_out,
+        "level_set_band",
+        this->mpi_communicator,
+        "merging_circles",
+        this->parameters.narrow_band.type == LevelSet::NarrowBandType::semi_lagrangian and
+          this->parameters.narrow_band.level_set_layers > 0);
 
       std::vector<std::pair<std::string, std::string>> fields{{"level_set", "merging_circles"}};
       if (this->parameters.narrow_band.continuous_level_set.enable)
@@ -298,12 +301,14 @@ namespace MeltPoolDG::Simulation::MergingCircles
             generic_data_out, field, this->mpi_communicator, label, 10 /*area precision*/);
           print_measure_errors(area, length, *exact_solution, label);
           print_gap_and_neck(generic_data_out, field, *exact_solution, label);
-          LevelSet::print_narrow_band_errors<dim, number>(generic_data_out,
-                                                          field,
-                                                          *exact_solution,
-                                                          exact_solution->get_interface_measure(),
-                                                          this->mpi_communicator,
-                                                          label);
+          LevelSet::print_narrow_band_errors<dim, number>(
+            generic_data_out,
+            field,
+            *exact_solution,
+            exact_solution->get_interface_measure(),
+            this->mpi_communicator,
+            label,
+            this->parameters.narrow_band.level_set_layers > 0);
         }
     }
 

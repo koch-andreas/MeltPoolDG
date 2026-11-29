@@ -33,7 +33,7 @@
   },
   "narrow band": {
     "type": "semi_lagrangian",
-    "reinitialization frequency": 2,
+    "reinitialization frequency": 1,
     "level set space": "continuous",
     "reinitialization faces": "interface_faces",
     "continuous level set": {
@@ -48,12 +48,9 @@
         "do matrix free": true
       }
     },
-    "reinitialization interface": "advected_points",
     "advected points": {
-      "unresolved cells": "subcell_distance",
       "subcell subdivisions": 4,
-      "subdivision buffer": 1.0,
-      "subcell coupling": "prescribed",
+      "subcell buffer": 1.0,
       "points per direction": 3
     }
   },

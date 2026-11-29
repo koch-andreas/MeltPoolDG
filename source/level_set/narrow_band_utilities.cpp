@@ -1342,6 +1342,63 @@ namespace MeltPoolDG::LevelSet::NarrowBand
     return dealii::Utilities::MPI::sum(n_faces, dof_handler.get_mpi_communicator());
   }
 
+  template <int dim, typename number>
+  double
+  compute_band_boundary_margin(const dealii::Mapping<dim>    &mapping,
+                               const dealii::DoFHandler<dim> &dof_handler,
+                               const dealii::LinearAlgebra::distributed::Vector<number> &level_set,
+                               const std::vector<int>                                   &cell_signs)
+  {
+    AssertDimension(cell_signs.size(), dof_handler.get_triangulation().n_active_cells());
+
+    const auto &fe = dof_handler.get_fe_collection()[ActiveFEIndex::cut];
+
+    const dealii::Quadrature<dim - 1> face_quadrature = [&]() -> dealii::Quadrature<dim - 1> {
+      if constexpr (dim == 1)
+        return dealii::QGauss<0>(1);
+      else
+        return dealii::QGaussLobatto<dim - 1>(fe.degree + 3);
+    }();
+    dealii::FEFaceValues<dim> fe_face_values(mapping, fe, face_quadrature, dealii::update_values);
+    std::vector<number>       values(face_quadrature.size());
+
+    const bool has_ghost_elements = level_set.has_ghost_elements();
+    if (not has_ghost_elements)
+      level_set.update_ghost_values();
+
+    double margin = std::numeric_limits<double>::infinity();
+    for (const auto &cell : dof_handler.active_cell_iterators())
+      {
+        if (not cell->is_locally_owned() or cell->get_fe().n_dofs_per_cell() == 0)
+          continue;
+
+        for (const unsigned int f : cell->face_indices())
+          {
+            if (cell->at_boundary(f))
+              continue;
+
+            const auto neighbor = cell->neighbor(f);
+            if (neighbor->has_children() or neighbor->get_fe().n_dofs_per_cell() > 0)
+              continue;
+
+            const int sign = cell_signs[neighbor->active_cell_index()];
+            if (sign == 0)
+              continue;
+
+            fe_face_values.reinit(cell, f);
+            fe_face_values.get_function_values(level_set, values);
+            const double h = cell->minimum_vertex_distance();
+            for (const auto value : values)
+              margin = std::min<double>(margin, sign * value / h);
+          }
+      }
+
+    if (not has_ghost_elements)
+      level_set.zero_out_ghost_values();
+
+    return dealii::Utilities::MPI::min(margin, dof_handler.get_mpi_communicator());
+  }
+
   template <int dim>
   ModalSmoothnessIndicator<dim>::ModalSmoothnessIndicator(const dealii::FiniteElement<dim> &fe)
   {
@@ -1508,6 +1565,11 @@ namespace MeltPoolDG::LevelSet::NarrowBand
     const dealii::DoFHandler<dim> &,                                                            \
     const dealii::LinearAlgebra::distributed::Vector<double> &,                                 \
     const std::vector<int> *);                                                                  \
+  template double compute_band_boundary_margin<dim, double>(                                    \
+    const dealii::Mapping<dim> &,                                                               \
+    const dealii::DoFHandler<dim> &,                                                            \
+    const dealii::LinearAlgebra::distributed::Vector<double> &,                                 \
+    const std::vector<int> &);                                                                  \
   template unsigned int n_cells_with_active_fe_index<dim>(const dealii::DoFHandler<dim> &,      \
                                                           const unsigned int);
 

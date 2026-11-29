@@ -40,10 +40,6 @@
     "reinitialization frequency": 1,
     "continuous level set": {
       "enable": true
-    },
-    "reinitialization interface": "advected_points",
-    "advected points": {
-      "unresolved cells": "subcell_distance"
     }
   },
   "reinitialization": {

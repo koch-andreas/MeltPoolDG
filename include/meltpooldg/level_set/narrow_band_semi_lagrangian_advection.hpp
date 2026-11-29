@@ -28,12 +28,14 @@ namespace MeltPoolDG::LevelSet
    * the characteristic through the node $\boldsymbol{x}_i$ is computed by the classical
    * fourth-order Runge-Kutta method backward in time. The old level set at the foot point is
    * - the polynomial of the cut cell containing $\boldsymbol{x}_i^*$, or
-   * - if $\boldsymbol{x}_i^*$ is located in a cell $K$, which is not cut, the scaled distance to
-   *   the discrete interface $\Gamma_h^n$ of the cut cells with the sign $s_K$ of $K$:
-   *   $s_K |\nabla \phi_h(\boldsymbol{y})| d$, where $\boldsymbol{y}$ is the closest point on
-   *   $\Gamma_h^n$ and $d = |\boldsymbol{x}_i^* - \boldsymbol{y}| + |\phi_h(\boldsymbol{y})| /
-   *   |\nabla \phi_h(\boldsymbol{y})|$ the estimate of the distance (for a converged closest
-   *   point, this is the magnitude of the first-order Taylor expansion from $\boldsymbol{y}$).
+   * - if $\boldsymbol{x}_i^*$ is located in a cell $K$, which is not cut, the distance to the
+   *   discrete interface $\Gamma_h^n$ of the cut cells with the sign $s_K$ of $K$: $s_K d$, where
+   *   $d = |\boldsymbol{x}_i^* - \boldsymbol{y}| + |\phi_h(\boldsymbol{y})| /
+   *   |\nabla \phi_h(\boldsymbol{y})|$ is the estimate of the distance to the closest point
+   *   $\boldsymbol{y}$ on $\Gamma_h^n$. The distance is not scaled by
+   *   $|\nabla \phi_h(\boldsymbol{y})|$, since the level set is redistanced at every update; on
+   *   unresolved parts of the interface (e.g., filaments thinner than about two cells), where
+   *   $|\nabla \phi_h| \ne 1$, the scaling would carry this error to the nodes outside.
    * Since $K$ is not cut, $\phi^n$ has a single sign on $K$. The signs of the cells, which are not
    * cut, are maintained by the caller: a cell can only change its sign, if the interface passes
    * through it, i.e., if it is a candidate cell.
@@ -63,7 +65,7 @@ namespace MeltPoolDG::LevelSet
      */
     struct Statistics
     {
-      /// Number of nodes.
+      /// Number of evaluated nodes (a node shared by several candidate cells is evaluated once).
       unsigned int n_nodes = 0;
 
       /// Number of nodes, whose foot point is located outside of the cut cells.
@@ -140,6 +142,10 @@ namespace MeltPoolDG::LevelSet
            const FootPointFunction       &foot_point) const;
 
   private:
+    /// Search radius relative to the maximum cell size of the band, around the locally owned
+    /// candidate cells, within which the cut cells of the other processes are received.
+    static constexpr double search_radius_factor = 4.;
+
     /// Output stream.
     const dealii::ConditionalOStream pcout;
   };

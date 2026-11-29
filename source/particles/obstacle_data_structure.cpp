@@ -1,6 +1,7 @@
 #include <deal.II/grid/cell_id.h>
 
 #include <meltpooldg/particles/obstacle_data_structure.hpp>
+#include <ranges>
 #include <meltpooldg/particles/particle.hpp>
 
 using namespace MeltPoolDG;

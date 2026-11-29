@@ -11,6 +11,7 @@
 
 #include <meltpooldg/utilities/cpp23_functions.h>
 
+#include <ranges>
 #include <map>
 #include <set>
 #include <utility>

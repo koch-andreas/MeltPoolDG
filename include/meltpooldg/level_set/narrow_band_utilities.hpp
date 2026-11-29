@@ -586,6 +586,32 @@ namespace MeltPoolDG::LevelSet::NarrowBand
                                 const std::vector<int> *cell_signs = nullptr);
 
   /**
+   * @brief Minimum of $s\,\phi / h$ on the outer boundary of the cells with DoFs (diagnostics of
+   * the semi-Lagrangian band with NarrowBandData::level_set_layers: margin of the level set on the
+   * outer faces of the stored cells, where $s$ is the sign of the face neighbor without DoFs).
+   *
+   * The outer boundary consists of the faces between a locally owned cell with DoFs and a face
+   * neighbor without DoFs with a nonzero sign; faces at the boundary of the domain and faces with
+   * refined neighbors are skipped. The level set is sampled on the face at the Gauss-Lobatto
+   * points with $p+3$ points per direction. A non-positive value indicates that the zero level set
+   * touches or crosses the outer boundary.
+   *
+   * @param mapping Mapping.
+   * @param dof_handler DoFHandler of the stored cells.
+   * @param level_set Level-set vector of @p dof_handler.
+   * @param cell_signs Signs (+1, -1, 0: unknown) of all locally owned and ghost cells indexed by
+   * the active cell index.
+   *
+   * @return Minimum over all processes (infinity, if there is no such face).
+   */
+  template <int dim, typename number>
+  double
+  compute_band_boundary_margin(const dealii::Mapping<dim>    &mapping,
+                               const dealii::DoFHandler<dim> &dof_handler,
+                               const dealii::LinearAlgebra::distributed::Vector<number> &level_set,
+                               const std::vector<int> &cell_signs);
+
+  /**
    * @brief Modal smoothness indicator of Persson & Peraire (2006,
    * https://doi.org/10.2514/6.2006-112) for nodal tensor-product elements.
    *

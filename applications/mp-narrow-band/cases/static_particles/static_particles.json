@@ -46,7 +46,8 @@
         "abs tolerance": 1e-14,
         "max iterations": 2000
       }
-    }
+    },
+    "level set space": "continuous"
   },
   "reinitialization": {
     "type": "elliptic",

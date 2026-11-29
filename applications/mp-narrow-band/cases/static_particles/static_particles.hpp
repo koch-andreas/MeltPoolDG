@@ -201,16 +201,21 @@ namespace MeltPoolDG::Simulation::NarrowBandStaticParticles
     void
     do_postprocessing(const GenericDataOut<dim, number> &generic_data_out) const final
     {
-      LevelSet::print_narrow_band_statistics<dim, number>(generic_data_out,
-                                                          "level_set_band",
-                                                          this->mpi_communicator,
-                                                          "static_particles");
-      LevelSet::print_narrow_band_errors<dim, number>(generic_data_out,
-                                                      "level_set",
-                                                      *signed_distance,
-                                                      0. /*exact interface measure*/,
-                                                      this->mpi_communicator,
-                                                      "static_particles");
+      LevelSet::print_narrow_band_statistics<dim, number>(
+        generic_data_out,
+        "level_set_band",
+        this->mpi_communicator,
+        "static_particles",
+        this->parameters.narrow_band.type == LevelSet::NarrowBandType::semi_lagrangian and
+          this->parameters.narrow_band.level_set_layers > 0);
+      LevelSet::print_narrow_band_errors<dim, number>(
+        generic_data_out,
+        "level_set",
+        *signed_distance,
+        0. /*exact interface measure*/,
+        this->mpi_communicator,
+        "static_particles",
+        this->parameters.narrow_band.level_set_layers > 0);
 
       if (this->parameters.narrow_band.continuous_level_set.enable)
         LevelSet::print_interface_measures<dim, number>(generic_data_out,

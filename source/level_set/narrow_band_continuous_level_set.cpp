@@ -10,6 +10,9 @@
 
 #include <deal.II/hp/q_collection.h>
 
+#include <deal.II/lac/full_matrix.h>
+#include <deal.II/lac/vector.h>
+
 #include <deal.II/matrix_free/evaluation_flags.h>
 #include <deal.II/matrix_free/tools.h>
 
@@ -577,16 +580,20 @@ namespace MeltPoolDG::LevelSet
   template <int dim, typename number>
   void
   NarrowBandContinuousLevelSet<dim, number>::compute(const VectorType       &level_set_dg,
-                                                     const std::vector<int> *cell_signs)
+                                                     const std::vector<int> *cell_signs,
+                                                     const bool              is_continuous)
   {
     ScopedName         sc("narrow_band::continuous_level_set");
     TimerOutput::Scope scope(scratch_data.get_timer(), sc);
 
     statistics = Statistics();
 
-    project(level_set_dg);
+    if (is_continuous)
+      interpolate(level_set_dg);
+    else
+      project(level_set_dg);
 
-    if (data.sign_constraints)
+    if (data.sign_constraints and not is_continuous)
       {
         AssertThrow(cell_signs != nullptr,
                     ExcMessage("The sign constraints of the continuous level set require the "
@@ -594,7 +601,8 @@ namespace MeltPoolDG::LevelSet
         enforce_sign_constraints(*cell_signs);
       }
 
-    compute_interface_shift(level_set_dg);
+    if (not is_continuous)
+      compute_interface_shift(level_set_dg);
 
     compute_normal_vector();
 
@@ -605,6 +613,66 @@ namespace MeltPoolDG::LevelSet
       }
 
     print_statistics();
+  }
+
+  template <int dim, typename number>
+  void
+  NarrowBandContinuousLevelSet<dim, number>::interpolate(const VectorType &level_set_dg)
+  {
+    const auto &dof_handler_cut = scratch_data.get_dof_handler(cut_dof_idx);
+
+    const bool update_ghosts = not level_set_dg.has_ghost_elements();
+    if (update_ghosts)
+      level_set_dg.update_ghost_values();
+
+    // sum and number of the values of the adjacent cut cells at the nodes
+    VectorType count;
+    count.reinit(level_set);
+    level_set.zero_out_ghost_values();
+    level_set = 0.;
+
+    FullMatrix<number>                   interpolation;
+    Vector<number>                       values_dg, values;
+    std::vector<types::global_dof_index> dof_indices;
+    for (const auto &cell : dof_handler_cut.active_cell_iterators())
+      {
+        if (not cell->is_locally_owned() or
+            cell->active_fe_index() != CutUtil::CellCategory::intersected)
+          continue;
+
+        const auto &fe_dg = cell->get_fe();
+        if (interpolation.m() != fe_point.n_dofs_per_cell() or
+            interpolation.n() != fe_dg.n_dofs_per_cell())
+          {
+            interpolation.reinit(fe_point.n_dofs_per_cell(), fe_dg.n_dofs_per_cell());
+            for (unsigned int i = 0; i < fe_point.n_dofs_per_cell(); ++i)
+              for (unsigned int j = 0; j < fe_dg.n_dofs_per_cell(); ++j)
+                interpolation(i, j) = fe_dg.shape_value(j, fe_point.get_unit_support_points()[i]);
+          }
+
+        values_dg.reinit(fe_dg.n_dofs_per_cell());
+        values.reinit(fe_point.n_dofs_per_cell());
+        dof_indices.resize(fe_point.n_dofs_per_cell());
+        cell->get_dof_values(level_set_dg, values_dg);
+        interpolation.vmult(values, values_dg);
+        cell->as_dof_handler_iterator(dof_handler)->get_dof_indices(dof_indices);
+        for (unsigned int i = 0; i < dof_indices.size(); ++i)
+          {
+            level_set(dof_indices[i]) += values[i];
+            count(dof_indices[i]) += 1.;
+          }
+      }
+    level_set.compress(VectorOperation::add);
+    count.compress(VectorOperation::add);
+    for (unsigned int i = 0; i < level_set.locally_owned_size(); ++i)
+      if (count.local_element(i) > 0.)
+        level_set.local_element(i) /= count.local_element(i);
+
+    constraints.distribute(level_set);
+    level_set.update_ghost_values();
+
+    if (update_ghosts)
+      level_set_dg.zero_out_ghost_values();
   }
 
   template <int dim, typename number>

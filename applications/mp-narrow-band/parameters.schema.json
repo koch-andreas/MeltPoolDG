@@ -287,6 +287,81 @@
               "minimum": 0.0,
               "description": "Perform the geometric reconstruction, once the displacement of the interface (sum of max |u| dt) since the last reconstruction reaches this length; zero: in every time step. In the other time steps, the band is only advected.",
               "default": 0.0
+            },
+            "eikonal threshold": {
+              "type": "number",
+              "minimum": 0.0,
+              "description": "Perform the geometric reconstruction (in addition to the displacement criterion), once the L2 error of |grad phi| - 1 on the cut cells exceeds this threshold; zero: not used.",
+              "default": 0.0
+            },
+            "projection": {
+              "type": "string",
+              "enum": [
+                "cellwise",
+                "continuous"
+              ],
+              "description": "Projection of the reconstructed distance onto the level-set space: cell-wise onto the polynomials of each cell with the penalty on the zero level set of the cell (cellwise) or globally onto the continuous polynomials (FE_Q) on the band with the penalty on the zero level sets of all cut cells, followed by the interpolation into the discontinuous space (continuous). The continuous projection couples the pieces of the interface of neighboring cells, uses a smooth transition between the signed and the opened distance and checks that no sign changes appear away from the interface.",
+              "default": "cellwise"
+            },
+            "subdivisions": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647,
+              "description": "Number of subdivisions per direction of the iterated Gauss quadrature (p+1 points each), at which the distance is sampled (continuous projection only).",
+              "default": 2
+            },
+            "transition lower": {
+              "type": "number",
+              "minimum": 0.0,
+              "description": "Lower bound of the smooth transition between the signed and the opened distance relative to the radius of the opening (continuous projection only).",
+              "default": 0.25
+            },
+            "transition upper": {
+              "type": "number",
+              "minimum": 0.0,
+              "description": "Upper bound of the smooth transition between the signed and the opened distance relative to the radius of the opening (continuous projection only).",
+              "default": 0.75
+            },
+            "sign margin": {
+              "type": "number",
+              "minimum": 0.0,
+              "description": "Margin relative to the cell size of the sign check of the continuous projection: no sign changes in cells with a single sign of the target distance and at points, at which the target distance exceeds the margin.",
+              "default": 0.1
+            },
+            "pinning thickness lower": {
+              "type": "number",
+              "minimum": 0.0,
+              "description": "Continuous projection: local thickness (of the phase or the gap, relative to the cell size) at and below which a point of the discrete interface is not pinned.",
+              "default": 1.0
+            },
+            "pinning thickness upper": {
+              "type": "number",
+              "minimum": 0.0,
+              "description": "Continuous projection: local thickness (relative to the cell size) at and above which a point of the discrete interface is fully pinned; in between, the penalty weight decreases smoothly. The thickness is estimated by probes of the distance along the normal up to half of this thickness on both sides. Zero disables the thickness-dependent pinning.",
+              "default": 0.0
+            },
+            "consensus pinning": {
+              "type": "boolean",
+              "description": "Continuous projection: pin the interface at the points of the zero level set of a first projection without penalty, which are projected onto the discrete interface (closest point), instead of at the points of the zero level sets of all cut cells, which may disagree near faces and corners. The penalty weight follows the transition of the distance between the two.",
+              "default": false
+            },
+            "max sign iterations": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 2147483647,
+              "description": "Maximum number of correction iterations of the sign check of the continuous projection.",
+              "default": 3
+            },
+            "direct solver": {
+              "type": "boolean",
+              "description": "Solve the linear system of the continuous projection with a sparse direct solver (Trilinos Amesos) instead of CG with a Jacobi preconditioner (robust for large penalty factors, but not scalable).",
+              "default": false
+            },
+            "solver tolerance": {
+              "type": "number",
+              "minimum": 0.0,
+              "description": "Relative tolerance of the CG solver of the continuous projection.",
+              "default": 1e-12
             }
           },
           "additionalProperties": false
@@ -572,13 +647,13 @@
             "discontinuous",
             "continuous"
           ],
-          "description": "Finite element space of the level set on the cut cells of the semi-Lagrangian band: discontinuous (FE_DGQ) or continuous (FE_Q of the same degree, continuous across the faces between cut cells). For the continuous space, the reinitialization (fixed-point iteration without face terms, direct solver) and the subcell distance (L2-projection on the union of the unresolved cells with natural boundary conditions, or nodal interpolation) are computed in the continuous space; the semi-Lagrangian step maps a continuous level set to a continuous level set. The subcell coupling excluded is not available for the continuous space.",
+          "description": "Finite element space of the level set on the cut cells of the semi-Lagrangian band: discontinuous (FE_DGQ) or continuous (FE_Q of the same degree, continuous across the faces between cut cells). The semi-Lagrangian band requires the continuous space: the reinitialization (fixed-point iteration without face terms, direct solver) and the subcell distance (L2-projection on the union of the unresolved cells with natural boundary conditions) are computed in the continuous space; the semi-Lagrangian step maps a continuous level set to a continuous level set.",
           "default": "discontinuous"
         },
         "closed interface correction": {
           "type": "boolean",
-          "description": "Continuous level set space: correction of the level set after each time step (after the reinitialization and the subcell distance, and after the initial reinitialization), such that the zero level set is closed: on each face between a cut cell and a cell, which is not cut (excluding the boundary of the domain), the level set has the sign s of the neighbor cell. The minimum of s phi on a face is computed with the Bernstein coefficients of the restriction of the level set to the face and de Casteljau subdivision (any polynomial degree); faces, on which the interface only touches the face, are not changed. Where the interface crosses a face, the cell behind the face is added to the cut cells (closed interface activation; the nodes of the face keep their values, the other nodes of the cell take the values of the semi-Lagrangian step), since the reinitialization has moved the interface into this cell. On the remaining faces, all nodal values of the face are shifted by s (c h - m) (m: minimum of s phi on the face, c: closed interface offset), i.e., the interface is moved back into the cut cell. Thus, the interface only ends at the boundary of the domain. Not used for the discontinuous space.",
-          "default": true
+          "description": "Continuous level set space: correction of the level set after each time step (after the reinitialization and the subcell distance, and after the initial reinitialization), such that the zero level set is closed: on each face between a cut cell and a cell, which is not cut (excluding the boundary of the domain), the level set has the sign s of the neighbor cell. The minimum of s phi on a face is computed with the Bernstein coefficients of the restriction of the level set to the face and de Casteljau subdivision (any polynomial degree); faces, on which the interface only touches the face, are not changed. Where the interface crosses a face, the cell behind the face is added to the cut cells (closed interface activation; the nodes of the face keep their values, the other nodes of the cell take the values of the semi-Lagrangian step), since the reinitialization has moved the interface into this cell. On the remaining faces, all nodal values of the face are shifted by s (c h - m) (m: minimum of s phi on the face, c: closed interface offset), i.e., the interface is moved back into the cut cell. Thus, the interface only ends at the boundary of the domain. Not used for the discontinuous space. Not needed with the level set layers (default), whose outer faces are one cell away from the interface.",
+          "default": false
         },
         "closed interface activation": {
           "type": "boolean",
@@ -590,6 +665,13 @@
           "minimum": 0.0,
           "description": "Closed-interface correction: minimum c of s phi on a lifted face relative to the cell size (distance of the corrected interface from the face).",
           "default": 0.01
+        },
+        "level set layers": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2,
+          "description": "Semi-Lagrangian band: number of layers of vertex neighbors of the cut cells, on which the level set is stored, evaluated and reinitialized together with the cut cells. The outer faces of the stored cells are then at least this number of cells away from the interface, such that the zero level set stays inside of the stored cells without the closed-interface correction (which can be disabled; the minimum of s phi / h on the outer faces is printed as a diagnostic). The candidate cells, the reference and the characteristic map are enlarged accordingly. Zero: the level set is only stored on the cut cells (then, the closed interface correction should be enabled). Only used for the semi-Lagrangian band.",
+          "default": 1
         },
         "level set update cfl": {
           "type": "number",
@@ -607,24 +689,15 @@
           "description": "Sub-cycling of the level-set update (level set update cfl > 0): computation of the foot points of the nodes at the time of the reference. integration: backward integration of the characteristics from the current time to the time of the reference (one fourth-order Runge-Kutta step per time step since the reference), which requires the velocity at all these times. map: characteristic map, i.e., the displacement D(x) = x - X(t_ref; x, t) of the nodes since the reference is stored as a continuous (FE_Q) field on the candidate cells of the reference and composed in each time step with the backward characteristic of the time step, D^{n+1}(x) = x - y + D^n(y) with y = X(t^n; x, t^{n+1}) (one fourth-order Runge-Kutta step), which only requires the velocity of the current time step. The interpolation error of D^n at y is proportional to the displacement of the time step, i.e., it does not accumulate with the number of time steps.",
           "default": "integration"
         },
-        "reinitialization interface": {
-          "type": "string",
-          "enum": [
-            "zero_level_set",
-            "advected_points"
-          ],
-          "description": "Interface, at which the reinitialization on the cut cells enforces phi = 0 weakly by the interface penalty term: the zero level set of the level set before the reinitialization (zero_level_set) or points of the interface (advected_points), which are seeded on the initial zero level set (Gauss points of the surface quadrature) and advected with the velocity (classical fourth-order Runge-Kutta method, weights and normal vectors by Nanson's formula) independently of the interpolation of the level set (front tracking). Points outside of the band or with |phi| > 0.2 h are removed, the quadrature points of the zero level set of the level set at the end of the time step (or of the advected level set phi, see 'point insertion'), whose distance to all points exceeds h / n, are added, and in cells with more than 2 n^(dim-1) points, the closest points are merged (n Gauss points per direction, default p + 1). Points with a point of opposite orientation closer than 2 h (under-resolved interface) are not used. The cut cells are determined from phi; in cut cells without usable points, the zero level set of phi is used. The factors 0.2 and 2 and the number n are set in the subsection 'advected points'.",
-          "default": "zero_level_set"
-        },
         "reinitialization frequency": {
           "type": "integer",
-          "description": "Reinitialize the level-set field on the cut cells every n-th time step. Set to 0 to disable the frequency-based reinitialization.",
+          "description": "Reinitialize the level-set field on the cut cells every n-th time step. Set to 0 to disable the frequency-based reinitialization. The semi-Lagrangian band is reinitialized at every update of the reference (only 1 is allowed).",
           "default": 1
         },
         "reinitialization eikonal threshold": {
           "type": "number",
           "minimum": 0.0,
-          "description": "Reinitialize the level-set field on the cut cells, if the eikonal error sqrt(int (|grad phi| - 1)^2 dx / V) on the cut cells exceeds this value. Set to 0 to disable the error-based reinitialization.",
+          "description": "Reinitialize the level-set field on the cut cells, if the eikonal error sqrt(int (|grad phi| - 1)^2 dx / V) on the cut cells exceeds this value. Set to 0 to disable the error-based reinitialization (not available for the semi-Lagrangian band).",
           "default": 0.0
         },
         "reinitialization displacement": {
@@ -639,48 +712,31 @@
             "unresolved distance": {
               "type": "number",
               "minimum": 0.0,
-              "description": "Distance relative to the cell size, below which advected interface points of opposite orientation are not used in the reinitialization (unresolved interface, e.g., both sides of a thin filament); the treatment of the cells around them is set by 'unresolved cells'. Only used for reinitialization interface = advected_points.",
+              "description": "Distance relative to the cell size, below which advected interface points of opposite orientation are not used in the reinitialization (unresolved interface, e.g., both sides of a thin filament); the level set of the cut cells closer than 'subcell buffer' times the cell size to them is given by the L2-projection of the signed distance to the points (subcell distance), which the reinitialization keeps as prescribed values.",
               "default": 2.0
             },
             "support tolerance": {
               "type": "number",
               "minimum": 0.0,
-              "description": "Advected interface points, at which the magnitude of the advected level set exceeds this value times the cell size, are removed (parts of the interface, which the level set has lost). Only used for reinitialization interface = advected_points.",
+              "description": "Advected interface points, at which the magnitude of the advected level set exceeds this value times the cell size, are removed (parts of the interface, which the level set has lost).",
               "default": 0.2
             },
             "merge distance": {
               "type": "number",
               "minimum": 0.0,
-              "description": "Merge distance c_m relative to the cell size of the merge and break-up rules for topology changes. Merge rule (e.g., merging droplets): with the approach a = dt max(0, (u(x - h n) - u(x)) . n) of the flow on the outer side of an advected interface point within one time step, a point in a converging flow (the positive part of the normal velocity difference (u(x - h n) - u(x)) . n exceeds a quarter of the magnitude |u(x - h n) - u(x)| of the velocity difference, independent of a superposed uniform translation) is removed, if the advected level set at the distance c_m h + a on the outer side of the point (opposite to its normal vector) exceeds the value at the point by more than a quarter of this distance (the point lies inside of the phase or at a gap thinner than about c_m h + a), or if a point of a different orientation (n_i . n_j < 1/2) is closer than the sum of the approaches of the two points and each of them lies on the outer side of the other one (the gap has closed within the time step). Break-up rule (e.g., a neck, which pinches off): the same on the inner side of the point (in the direction of its normal vector; the point is removed, if the level set on the inner side is smaller than the value at the point by more than a quarter of the distance, or if a point of a different orientation within the sum of the approaches lies on the inner side, face to face); in addition, the points, which have crossed a line of converging characteristics within the time step (the velocity changes along the path by D = u(x^n, t^n) - u(x^{n+1}, t^{n+1}), and the velocity at x^{n+1} - dt D differs from the velocity at the new position by more than |D| / 2), are removed (e.g., the two sides of a tip, which are squeezed together). The points move forward in time and cannot represent the disappearance of colliding parts of the interface, while the advected level set (backward characteristics) already contains the merged or broken-up interface. Wider gaps, thicker parts of the phase and thin filaments in shear or rotating flows are kept. Zero disables both rules. Only used for reinitialization interface = advected_points.",
+              "description": "Merge distance c_m relative to the cell size of the merge and break-up rules for topology changes. Merge rule (e.g., merging droplets): with the approach a = dt max(0, (u(x - h n) - u(x)) . n) of the flow on the outer side of an advected interface point within one time step, a point in a converging flow (the positive part of the normal velocity difference (u(x - h n) - u(x)) . n exceeds a quarter of the magnitude |u(x - h n) - u(x)| of the velocity difference, independent of a superposed uniform translation) is removed, if the advected level set at the distance c_m h + a on the outer side of the point (opposite to its normal vector) exceeds the value at the point by more than a quarter of this distance (the point lies inside of the phase or at a gap thinner than about c_m h + a), or if a point of a different orientation (n_i . n_j < 1/2) is closer than the sum of the approaches of the two points and each of them lies on the outer side of the other one (the gap has closed within the time step). Break-up rule (e.g., a neck, which pinches off): the same on the inner side of the point (in the direction of its normal vector; the point is removed, if the level set on the inner side is smaller than the value at the point by more than a quarter of the distance, or if a point of a different orientation within the sum of the approaches lies on the inner side, face to face); in addition, the points, which have crossed a line of converging characteristics within the time step (the velocity changes along the path by D = u(x^n, t^n) - u(x^{n+1}, t^{n+1}), and the velocity at x^{n+1} - dt D differs from the velocity at the new position by more than |D| / 2), are removed (e.g., the two sides of a tip, which are squeezed together). The points move forward in time and cannot represent the disappearance of colliding parts of the interface, while the advected level set (backward characteristics) already contains the merged or broken-up interface. Wider gaps, thicker parts of the phase and thin filaments in shear or rotating flows are kept. Zero disables both rules.",
               "default": 0.05
             },
             "points per direction": {
               "type": "integer",
-              "description": "Number n of Gauss points per direction of the surface quadrature, at which the advected interface points are seeded on the initial zero level set and inserted into gaps of the point set (0: n = p + 1, i.e., p + 1 points per cut cell in 2D and (p + 1)^2 in 3D). It also sets the minimum distance h / n of an inserted point to all points and the maximum number 2 n^(dim-1) of points per cell, above which the closest points are merged. More points cover small pieces of the interface in the cut cells (fewer cut cells, whose penalty term falls back to the zero level set of the advected level set), pin the zero level set more tightly between the points and shorten the patches of the subcell distance, at a cost proportional to n^(dim-1). Only used for reinitialization interface = advected_points.",
+              "description": "Number n of Gauss points per direction of the surface quadrature, at which the advected interface points are seeded on the initial zero level set and inserted into gaps of the point set (0: n = p + 1, i.e., p + 1 points per cut cell in 2D and (p + 1)^2 in 3D). It also sets the minimum distance h / n of an inserted point to all points and the minimum spacing h / (3 n) of points with the same orientation (the newer point is removed). More points cover small pieces of the interface in the cut cells (fewer cut cells, whose penalty term falls back to the zero level set of the advected level set), pin the zero level set more tightly between the points and shorten the patches of the subcell distance, at a cost proportional to n^(dim-1).",
               "default": 0
             },
-            "point insertion": {
-              "type": "string",
-              "enum": [
-                "advected_level_set",
-                "final_level_set"
-              ],
-              "description": "Level set, from whose zero level set new advected interface points are inserted into the gaps of the point set (Gauss points farther than h / n from all points): the advected level set before the reinitialization (advected_level_set) or the level set at the end of the time step, i.e., after the reinitialization, the subcell distance and the closed-interface correction (final_level_set). In the latter case, the new points lie on the corrected interface, and the reinitialization of the time step uses the zero level set of the advected level set in the cut cells without usable points. Only used for reinitialization interface = advected_points.",
-              "default": "final_level_set"
-            },
-            "conservative insertion": {
-              "type": "boolean",
-              "description": "If false, a new advected interface point is added with the weight of its quadrature point. Since the weights of the existing points grow with the stretching of the interface (Nanson's formula), they already contain the area of the gap, in which the new point is inserted, and this area is counted twice. If true, the weights of all points of a cell with new points are scaled by W / (W + W*) with the sums W and W* of the weights of the existing and the new points of the cell, i.e., the sum of the weights of the cell is conserved; in cells without existing points (e.g., cells emptied by the merge or break-up rules), the new points keep their weights. The sum of the weights then approximates the area of the interface. The weights enter the penalty term of the reinitialization and the size of the patches of the subcell distance. Only used for reinitialization interface = advected_points.",
-              "default": true
-            },
-            "unresolved cells": {
-              "type": "string",
-              "enum": [
-                "zero_level_set",
-                "subcell_distance"
-              ],
-              "description": "Treatment of the cut cells, which contain unresolved points or are closer than 'subcell buffer' times the cell size to an unresolved point. zero_level_set: the reinitialization uses the zero level set of the advected level set in the cut cells without usable points (and only the usable points in the other cut cells). subcell_distance: the level set of these cells is given by the L2-projection of the signed distance to the advected points (all points, evaluated at the points of an iterated Gauss quadrature with 'subcell subdivisions' subdivisions per direction; each point represents a flat patch of its weight with its normal vector), i.e., the reinitialization of these cells is replaced by an exact redistancing at the subcell scale, whose result is projected onto the polynomials of the cells. Beyond the edges of the patches (e.g., the open end of a chain of points), the signed distance takes the sign of the advected level set, and a cell keeps the reinitialized level set, if the signed distance has a different sign than the advected level set at a quadrature point farther than a quarter of the cell size from the points (the points do not create new parts of the interface); the coupling to the reinitialization of the other cut cells is set by 'subcell coupling' and the nodal interpolation instead of the projection by 'subcell transfer'. Only used for reinitialization interface = advected_points.",
-              "default": "zero_level_set"
+            "patch radius": {
+              "type": "number",
+              "minimum": 0.0,
+              "description": "Radius of the patches of the subcell distance relative to h / n (n: points per direction). The usable points of a cut cell share the measure of the zero level set of the advected level set in the cell equally (weights of the penalty term of the reinitialization).",
+              "default": 0.75
             },
             "subcell buffer": {
               "type": "number",
@@ -695,34 +751,55 @@
               "description": "Number of subdivisions per direction of the iterated Gauss quadrature of the L2-projection of the subcell distance and of the sign check.",
               "default": 4
             },
-            "subcell coupling": {
-              "type": "string",
-              "enum": [
-                "overwrite",
-                "prescribed",
-                "excluded"
-              ],
-              "description": "Coupling of the cells of the subcell distance to the reinitialization of the other cut cells. overwrite: the projection replaces the reinitialized level set in these cells after the reinitialization (the reinitialization is solved on all cut cells, and the level set may jump at the faces between projected and reinitialized cells). prescribed: the projection is computed before the reinitialization, which keeps it as prescribed values in these cells, i.e., only the other cut cells are reinitialized, and they are coupled to the projected cells by the SIPG face terms (weak Dirichlet data). excluded: as prescribed, but without the face terms between projected and reinitialized cells (natural boundary condition of the reinitialized cells at these faces). With prescribed and excluded, the reinitialization does not contain the conflicting terms of the unresolved cells and needs considerably fewer fixed-point iterations; with prescribed, errors of the projection (e.g., remnants at the tips of filaments) can spread into the adjacent cells.",
-              "default": "overwrite"
-            },
-            "subcell transfer": {
-              "type": "string",
-              "enum": [
-                "projection",
-                "interpolation"
-              ],
-              "description": "Representation of the signed distance to the advected points in the finite element space of the unresolved cells. projection: L2-projection of the signed distance evaluated at the points of the iterated Gauss quadrature with 'subcell subdivisions' subdivisions per direction, which resolves the kink of the distance on the medial axis of a thin filament inside the cells (best approximation by the polynomials of the cells). interpolation: nodal interpolation, i.e., the signed distance is only evaluated at the nodes of the cells (no linear system; the quadrature points are still used for the sign check). The interpolation samples the kink of the distance only at the nodes, which places the zeros of thin filaments less accurately and loses thin filaments already at larger widths than the projection, depending on their position relative to the nodes. Only available for the continuous level set space.",
-              "default": "projection"
-            },
-            "subcell orientation filter": {
+            "trusted insertion": {
               "type": "boolean",
-              "description": "If true, the subcell distance of a cell, whose points all have the same orientation (pairwise n_i . n_j > 0), is only computed to the points of this orientation, i.e., to the branch of the interface in this cell, and not to a close branch of opposite orientation in a neighbor cell (e.g., the other side of a narrow gap or of a thin filament, whose sides lie in different cells). The kink of the distance on the medial axis then lies on the face between the cells (jump of the level set) instead of inside a cell, where the polynomials cannot represent it. Cells with points of both orientations (e.g., a thin filament inside the cell) or without points use all points. Only recommended for interfaces at rest (e.g., close particles): for advected interfaces, the semi-Lagrangian step evaluates the polynomials of the cells anywhere in the cells, where the distance to one branch overestimates the magnitude of the level set between the branches, so that thin filaments and gaps widen.",
-              "default": false
+              "description": "Insert new points into the gaps of the point set only from the trustworthy parts of the zero level set: not in the cut cells closer than 'subcell buffer' h to an unresolved point (level set of the subcell distance), not in the cells blended by the geometric reinitialization and their vertex neighbors, not in the cut cells without usable points (zero level set without the support of points), not at all after a failed elliptic reinitialization (level set before the reinitialization), and no point, which would be unresolved itself (a point of opposite orientation closer than 'unresolved distance' h). The gaps there are filled in a later update (by the gap interpolation or from the level set).",
+              "default": true
             },
-            "subcell pinning penalty": {
+            "gap interpolation distance": {
               "type": "number",
-              "description": "Dimensionless penalty parameter c of the pinned subcell projection (zero: plain L2-projection). In a projected cell, whose points all have the same orientation (one branch of the interface in the cell), the projection minimizes the L2-error to the signed distance to all points plus c h sum_k w_k phi(x_k)^2 over the points x_k of the cell with the weights w_k. The penalty keeps the zero level set of the cell on its points, while the distance to a close branch of opposite orientation in a neighbor cell (e.g., the other side of a narrow gap) still determines the level set away from the points: the kink of the distance on the medial axis only perturbs the level set away from the interface. Cells with points of both orientations are not pinned (the polynomials may not vanish at the points of both branches). Recommended for interfaces at rest or weakly deformed interfaces (e.g., close particles): for strongly stretched thin filaments, the penalty also keeps fragments of filaments, which the L2-projection would remove, so that small droplets and wiggles remain.",
-              "default": 0.0
+              "minimum": 0.0,
+              "description": "Gap filling by interpolation (2D): gaps between two neighboring points along the interface (mutual nearest points of the same orientation, see 'gap interpolation max angle', within 60 degrees of the tangent), which are closer than this value times the cell size, are filled by the cubic Hermite interpolation between the points (positions and normal vectors) instead of the zero level set; an interpolated point is only inserted, if it is supported by the level set (|phi| <= 'support tolerance' h, phi increasing along the normal vector). The remaining gaps (e.g., at the ends of chains of points) are filled from the zero level set (see 'trusted insertion'). Zero: no interpolation.",
+              "default": 3.0
+            },
+            "gap interpolation max angle": {
+              "type": "number",
+              "minimum": 0.0,
+              "maximum": 90.0,
+              "description": "Maximum angle (in degrees, between 0 and 90) between the normal vectors of the two neighboring points of a gap filled by interpolation (see 'gap interpolation distance'); gaps in more strongly curved parts are filled from the zero level set.",
+              "default": 75.0
+            },
+            "level set insertion": {
+              "type": "boolean",
+              "description": "Insert new points from the zero level set into the gaps, which the gap interpolation does not fill (ends of chains of points, parts of the interface without points, see 'trusted insertion'). A point from the level set keeps the error of the level set, which is largest where the level set does not resolve the interface (e.g., the cap of a retracting filament). If false, the gaps are only filled by the interpolation between points, and the parts of the interface without points are represented by the level set (penalty at the Gauss points of its zero level set).",
+              "default": false
+            }
+          },
+          "additionalProperties": false
+        },
+        "continuous reinitialization": {
+          "type": "object",
+          "properties": {
+            "method": {
+              "type": "string",
+              "enum": [
+                "elliptic",
+                "geometric"
+              ],
+              "description": "Reinitialization of the continuous level set of the semi-Lagrangian band at each update of the reference (only with the continuous level set space). elliptic: fixed-point iteration of the elliptic reinitialization (parameters of the subsection reinitialization/elliptic) with the interface penalty at the points; the subcell distance in the unresolved cells is prescribed; if the iteration does not converge, the level set before the reinitialization is kept. geometric: one L2-projection of the signed distance onto the continuous space of the cut cells with the interface penalty at the points (no iteration): the distance is the distance to the zero level set of the evaluated level set (closest-point search on the polynomials of the cut cells) with the sign of the evaluated level set, in the unresolved cells the subcell distance to the points; nodes of cells, in which the projection changes the sign of the evaluated level set away from the interface, are blended towards the evaluated level set.",
+              "default": "geometric"
+            },
+            "penalty": {
+              "type": "number",
+              "minimum": 0.0,
+              "description": "Geometric reinitialization: dimensionless penalty gamma of the interface term gamma h sum_q w_q phi(x_q)^2 at the points (h: cell size, w_q: weights of the points in real space) relative to the L2 term.",
+              "default": 100.0
+            },
+            "sign margin": {
+              "type": "number",
+              "minimum": 0.0,
+              "description": "Geometric reinitialization: the sign of the projected level set is checked against the evaluated level set at the Gauss-Lobatto points (p + 3 per direction) of each cut cell, at which the magnitude of the evaluated level set exceeds this value times the cell size.",
+              "default": 0.1
             }
           },
           "additionalProperties": false
@@ -743,7 +820,7 @@
             },
             "sign constraints": {
               "type": "boolean",
-              "description": "Enforce the signs of the cells, which are not cut, on the continuous level set, such that its zero level set does not leave the cut cells (it may otherwise cut the corner of a neighboring cell, where the continuous level set is not defined, if the DG level set jumps near a vertex of the band boundary). If the continuous level set has the wrong sign (or zero) at a node or between the nodes (checked at 4p+1 points per direction) of a face, edge or vertex shared with a cell, which is not cut, all nodal values of this face, edge or vertex are constrained to their values with the sign s of this cell and at least the magnitude c h (c: 'sign constraint offset'; the interior nodal values are raised further, if the sign still changes between the nodes), and the projection is repeated (at most five times). The numbers of constrained nodal values and of projections are printed for verbosity level 1. Requires narrow band/type = semi_lagrangian.",
+              "description": "Enforce the signs of the cells, which are not cut, on the continuous level set, such that its zero level set does not leave the cut cells (it may otherwise cut the corner of a neighboring cell, where the continuous level set is not defined, if the DG level set jumps near a vertex of the band boundary). If the continuous level set has the wrong sign (or zero) at a node or between the nodes (checked at 4p+1 points per direction) of a face, edge or vertex shared with a cell, which is not cut, all nodal values of this face, edge or vertex are constrained to their values with the sign s of this cell and at least the magnitude c h (c: 'sign constraint offset'; the interior nodal values are raised further, if the sign still changes between the nodes), and the projection is repeated (at most five times). The numbers of constrained nodal values and of projections are printed for verbosity level 1. Requires the tracked signs of the cells: narrow band/type = semi_lagrangian or advected_layers with extension/redistancing = signed_distance or scaled_signed_distance.",
               "default": false
             },
             "sign constraint offset": {

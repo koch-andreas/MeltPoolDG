@@ -1681,11 +1681,11 @@ namespace MeltPoolDG::LevelSet
     }
 
     /**
-     * Semi-Lagrangian advection with a vanishing velocity of a level set that jumps across the
-     * faces between the cut cells (planar level set plus a cell-wise constant). The foot points
-     * coincide with the nodes, and the polynomial of the cell of the node is evaluated also at the
-     * nodes on the faces. Returns the maximum difference between the advected and the old values
-     * on the cut cells.
+     * Semi-Lagrangian advection with a vanishing velocity of a planar level set, which is
+     * continuous across the faces between the cut cells (as the level set of the semi-Lagrangian
+     * band in the continuous level set space). The foot points coincide with the nodes, also on
+     * the faces between the cut cells. Returns the maximum difference between the advected and
+     * the old values on the cut cells.
      */
     template <int dim>
     number
@@ -1717,19 +1717,6 @@ namespace MeltPoolDG::LevelSet
       fixture.initialize_vector(dof_handler_band, level_set_band);
       dealii::VectorTools::interpolate(fixture.mapping, dof_handler_cut, planar, level_set_cut);
 
-      // cell-wise constant: the level set jumps across the faces between the cut cells
-      dealii::Vector<number> values;
-      for (const auto &cell : dof_handler_cut.active_cell_iterators())
-        {
-          if (not cell->is_locally_owned() or cell->get_fe().n_dofs_per_cell() == 0)
-            continue;
-          values.reinit(cell->get_fe().n_dofs_per_cell());
-          cell->get_dof_values(level_set_cut, values);
-          for (auto &value : values)
-            value += 0.01 * (cell->active_cell_index() % 3);
-          cell->set_dof_values(values, level_set_cut);
-        }
-
       std::vector<int> cell_signs(fixture.triangulation.n_active_cells(), 0);
       for (const auto &cell : fixture.triangulation.active_cell_iterators())
         if (not cell->is_artificial())
@@ -1748,7 +1735,7 @@ namespace MeltPoolDG::LevelSet
                        0.1);
 
       number                 error = 0.;
-      dealii::Vector<number> values_band;
+      dealii::Vector<number> values, values_band;
       for (const auto &cell : dof_handler_cut.active_cell_iterators())
         {
           if (not cell->is_locally_owned() or cell->get_fe().n_dofs_per_cell() == 0)
@@ -1948,48 +1935,76 @@ namespace MeltPoolDG::LevelSet
     }
 
     /**
+     * Points (with their normal vectors) gathered from all processes without duplicates (points
+     * with the same coordinates, e.g., points, which are stored on several processes), sorted
+     * lexicographically.
+     */
+    template <int dim>
+    std::vector<std::pair<dealii::Point<dim>, dealii::Tensor<1, dim>>>
+    unique_points(std::vector<std::pair<dealii::Point<dim>, dealii::Tensor<1, dim>>> points)
+    {
+      const auto less = [](const auto &a, const auto &b) {
+        for (unsigned int d = 0; d < dim; ++d)
+          if (a.first[d] != b.first[d])
+            return a.first[d] < b.first[d];
+        return false;
+      };
+      std::sort(points.begin(), points.end(), less);
+      points.erase(std::unique(points.begin(),
+                               points.end(),
+                               [](const auto &a, const auto &b) { return a.first == b.first; }),
+                   points.end());
+      return points;
+    }
+
+    /**
      * Statistics of the interface points of a circle (radius 0.3, signed distance function, p = 1,
      * 16^2 cells, narrow band of the circle with the extension band).
      */
     template <int dim>
     struct InterfacePointsResult
     {
-      /// Maximum error of the positions of the surface quadratures of the cells.
+      /// Maximum distance of the points of the surface quadratures of the cells from the seeded
+      /// points.
       number error_points = 0.;
 
-      /// Error of the sum of the weights of the surface quadratures of the cells.
-      number error_weights = 0.;
-
-      /// Length of the discrete interface (sum of the weights).
+      /// Length of the discrete interface (sum of the weights of the surface quadratures).
       number length = 0.;
 
-      /// Maximum deviation of the points, their weights and their normal vectors from the initial
-      /// ones after a full rigid rotation about the center of the domain.
+      /// Maximum distance of the points after a full rigid rotation about the center of the domain
+      /// from the closest initial point, and maximum deviation of their normal vectors from the
+      /// normal vector of this point.
       number error_rotation = 0.;
 
       /// Maximum deviation of the distances of the advected points to the center from 0.3 / 3
-      /// after the contraction, relative deviation of the sum of their weights from one third of
-      /// the initial one (contracted area elements) and maximum number of points per cell.
-      number       error_contraction         = 0.;
-      number       error_weights_contraction = 0.;
-      unsigned int max_n_points_per_cell     = 0;
+      /// after the contraction, and maximum number of points per cell.
+      number       error_contraction     = 0.;
+      unsigned int max_n_points_per_cell = 0;
+
+      /// Number of points owned by the processes (sum) and number of different points after the
+      /// rotation (every point is owned by exactly one process).
+      unsigned int n_owned_points_rotated  = 0;
+      unsigned int n_unique_points_rotated = 0;
 
       /// Statistics of the assignment: initial, after the rotation, for the level set of a larger
-      /// circle, after the contraction.
+      /// circle (after the insertion), after the contraction.
       typename NarrowBandInterfacePoints<dim, number>::Statistics initial, rotated, larger,
         contracted;
     };
 
     /**
      * Interface points of a circle: the points seeded on the zero level set lie in the cut cells,
-     * their weights sum up to the length of the discrete interface, and the surface quadratures of
-     * the cells reproduce the positions and the weights. A full rigid rotation (100 time steps)
-     * returns the points and their weights to their initial values. For the level set of a larger
-     * circle (radius increased by 0.4 h), the points are not supported (|phi| > 0.2 h) and are
-     * removed, and new points are seeded on its zero level set. A uniform contraction of the
-     * circle by a factor of three (located in the narrow band of the circle of radius 0.1)
-     * contracts the weights (area elements) by the same factor and leads to merged points, while
-     * the sum of the weights of the advected points is preserved by the merging.
+     * and the surface quadratures of the cells reproduce the positions of the points, their
+     * weights (equal shares of the measure of the zero level set in the cell) sum up to the length
+     * of the discrete interface. A full rigid rotation (100 time steps) returns the points and
+     * their normal vectors to their initial values. For the level set of a larger circle (radius
+     * increased by 0.4 h), the points are not supported (|phi| > 0.2 h) and are removed, and new
+     * points are inserted from its zero level set. A uniform contraction of the circle by a factor
+     * of three (located in the narrow band of the circle of radius 0.1) compresses the point set:
+     * the points closer than the minimum spacing h / (3 n) to an older point are removed.
+     *
+     * The points are compared as sets (gathered from all processes), i.e., independent of their
+     * order and of the process storing them.
      */
     template <int dim>
     InterfacePointsResult<dim>
@@ -1998,6 +2013,7 @@ namespace MeltPoolDG::LevelSet
       InterfacePointsResult<dim> result;
 
       const number       radius = 0.3;
+      const number       h      = 2. / 16.;
       dealii::Point<dim> center;
       center[0] = 0.4;
       const dealii::Functions::SignedDistance::Sphere<dim> sphere(center, radius);
@@ -2013,36 +2029,46 @@ namespace MeltPoolDG::LevelSet
                                        level_set_band);
 
       const auto locate = [&](NarrowBandInterfacePoints<dim, number> &interface_points,
+                              const dealii::DoFHandler<dim>          &dof_handler_band,
                               const VectorType                       &level_set_band) {
         const std::vector<bool> is_cut_cell =
-          NarrowBand::compute_cut_cells(fixture.dof_handler_band, level_set_band, 1);
-        return interface_points.locate(fixture.dof_handler_band, level_set_band, 2, is_cut_cell);
+          NarrowBand::compute_cut_cells(dof_handler_band, level_set_band, 1);
+        return interface_points.locate(dof_handler_band, level_set_band, 2, is_cut_cell);
+      };
+
+      // points and normal vectors of all processes
+      const auto gather = [](const NarrowBandInterfacePoints<dim, number> &interface_points) {
+        std::vector<std::pair<dealii::Point<dim>, dealii::Tensor<1, dim>>> local;
+        for (unsigned int k = 0; k < interface_points.get_points().size(); ++k)
+          local.emplace_back(interface_points.get_points()[k], interface_points.get_normals()[k]);
+        std::vector<std::pair<dealii::Point<dim>, dealii::Tensor<1, dim>>> all;
+        for (const auto &part : dealii::Utilities::MPI::all_gather(MPI_COMM_WORLD, local))
+          all.insert(all.end(), part.begin(), part.end());
+        return unique_points(all);
       };
 
       const dealii::ConditionalOStream       pcout(std::cout, false);
       NarrowBandInterfacePoints<dim, number> interface_points(pcout);
       interface_points.seed(fixture.dof_handler_cut, level_set, 2);
-      result.initial = locate(interface_points, level_set_band);
+      result.initial = locate(interface_points, fixture.dof_handler_band, level_set_band);
+      const auto points_initial = gather(interface_points);
 
       // positions and weights of the surface quadratures of the cells (Cartesian cells of size h:
       // x = x_0 + h xi, JxW = w h^{dim-1} for unit normal vectors)
-      const auto &points = interface_points.get_points();
       for (const auto &cell : fixture.triangulation.active_cell_iterators())
         {
           if (not cell->is_locally_owned())
             continue;
 
-          const auto   quadrature = interface_points.get_surface_quadrature(cell);
-          const number h          = cell->vertex(1)[0] - cell->vertex(0)[0];
+          const auto quadrature = interface_points.get_surface_quadrature(cell);
           for (unsigned int q = 0; q < quadrature.size(); ++q)
             {
               const dealii::Point<dim> point =
                 cell->vertex(0) + h * dealii::Tensor<1, dim>(quadrature.point(q));
               result.length += quadrature.weight(q) * std::pow(h, dim - 1);
 
-              // closest seeded point
               number distance = std::numeric_limits<number>::max();
-              for (const auto &x : points)
+              for (const auto &[x, n] : points_initial)
                 distance = std::min(distance, x.distance(point));
               result.error_points = std::max(result.error_points, distance);
             }
@@ -2050,46 +2076,59 @@ namespace MeltPoolDG::LevelSet
       result.length       = dealii::Utilities::MPI::sum(result.length, MPI_COMM_WORLD);
       result.error_points = dealii::Utilities::MPI::max(result.error_points, MPI_COMM_WORLD);
 
-      number length_seeded = 0.;
-      for (const auto weight : interface_points.get_weights())
-        length_seeded += weight;
-      result.error_weights = std::abs(result.length - length_seeded);
-
       // full rigid rotation about the center of the domain
-      const std::vector<dealii::Point<dim>> points_initial  = points;
-      const std::vector<number>             weights_initial = interface_points.get_weights();
       {
         RotationVelocity<dim> velocity(2. * dealii::numbers::PI);
         const number          time_step = 0.01;
         for (unsigned int n = 0; n < 100; ++n)
           interface_points.advect(velocity, n * time_step, time_step);
       }
-      for (unsigned int k = 0; k < points.size(); ++k)
-        result.error_rotation =
-          std::max({result.error_rotation,
-                    points[k].distance(points_initial[k]),
-                    std::abs(interface_points.get_weights()[k] - weights_initial[k])});
-      result.rotated = locate(interface_points, level_set_band);
+      result.rotated = locate(interface_points, fixture.dof_handler_band, level_set_band);
+      result.n_owned_points_rotated =
+        dealii::Utilities::MPI::sum(static_cast<unsigned int>(interface_points.get_points().size()),
+                                    MPI_COMM_WORLD);
+      result.n_unique_points_rotated = gather(interface_points).size();
+      for (const auto &[x, n] : gather(interface_points))
+        {
+          unsigned int closest  = 0;
+          number       distance = std::numeric_limits<number>::max();
+          for (unsigned int j = 0; j < points_initial.size(); ++j)
+            if (x.distance(points_initial[j].first) < distance)
+              {
+                distance = x.distance(points_initial[j].first);
+                closest  = j;
+              }
+          result.error_rotation = std::max(
+            {result.error_rotation, distance, (n - points_initial[closest].second).norm()});
+        }
 
-      // level set of a larger circle on the band
+      // level set of a larger circle: removal of the points, insertion from its zero level set
       {
-        const number h = 2. / 16.;
-        VectorType   level_set_larger;
-        fixture.initialize_vector(fixture.dof_handler_band, level_set_larger);
-        dealii::VectorTools::interpolate(
-          fixture.mapping,
-          fixture.dof_handler_band,
-          dealii::Functions::SignedDistance::Sphere<dim>(center, radius + 0.4 * h),
-          level_set_larger);
+        const dealii::Functions::SignedDistance::Sphere<dim> sphere_larger(center,
+                                                                           radius + 0.4 * h);
+        NarrowBandFixture<dim> fixture_larger(1, 4, 1, &sphere_larger);
+        VectorType             level_set_larger, level_set_larger_band;
+        fixture_larger.initialize_vector(fixture_larger.dof_handler_cut, level_set_larger);
+        fixture_larger.initialize_vector(fixture_larger.dof_handler_band, level_set_larger_band);
+        dealii::VectorTools::interpolate(fixture_larger.mapping,
+                                         fixture_larger.dof_handler_cut,
+                                         sphere_larger,
+                                         level_set_larger);
+        dealii::VectorTools::interpolate(fixture_larger.mapping,
+                                         fixture_larger.dof_handler_band,
+                                         sphere_larger,
+                                         level_set_larger_band);
+
         NarrowBandInterfacePoints<dim, number> interface_points_larger(pcout);
         interface_points_larger.seed(fixture.dof_handler_cut, level_set, 2);
-        result.larger = locate(interface_points_larger, level_set_larger);
+        locate(interface_points_larger, fixture_larger.dof_handler_band, level_set_larger_band);
+        result.larger = interface_points_larger.insert_points(fixture_larger.dof_handler_cut,
+                                                              level_set_larger,
+                                                              fixture_larger.dof_handler_band,
+                                                              2);
       }
 
       // uniform contraction by a factor of three: x(t) = c + (x_0 - c) exp(-a t), a t = ln 3
-      number weight_initial = 0.;
-      for (const auto weight : interface_points.get_weights())
-        weight_initial += weight;
       {
         ContractionVelocity<dim> velocity(center, std::log(3.));
         const number             time_step = 0.05;
@@ -2107,28 +2146,12 @@ namespace MeltPoolDG::LevelSet
                                        fixture_contracted.dof_handler_band,
                                        sphere_contracted,
                                        level_set_contracted);
-      {
-        std::vector<bool> is_cut_cell =
-          NarrowBand::compute_cut_cells(fixture_contracted.dof_handler_band,
-                                        level_set_contracted,
-                                        1);
-        result.contracted = interface_points.locate(fixture_contracted.dof_handler_band,
-                                                    level_set_contracted,
-                                                    2,
-                                                    is_cut_cell);
-      }
+      result.contracted =
+        locate(interface_points, fixture_contracted.dof_handler_band, level_set_contracted);
 
-      // the advected points precede the points seeded on the zero level set of the contracted
-      // level set
-      const unsigned int n_advected_points = points.size() - result.contracted.n_inserted_points;
-      number             weight_contracted = 0.;
-      for (unsigned int k = 0; k < n_advected_points; ++k)
-        {
-          weight_contracted += interface_points.get_weights()[k];
-          result.error_contraction =
-            std::max(result.error_contraction, std::abs(points[k].distance(center) - radius / 3.));
-        }
-      result.error_weights_contraction = std::abs(3. * weight_contracted / weight_initial - 1.);
+      for (const auto &[x, n] : gather(interface_points))
+        result.error_contraction =
+          std::max(result.error_contraction, std::abs(x.distance(center) - radius / 3.));
 
       for (const auto &cell : fixture_contracted.triangulation.active_cell_iterators())
         if (cell->is_locally_owned())
@@ -2175,10 +2198,6 @@ namespace MeltPoolDG::LevelSet
       unsigned int min_n_zeros_interpolated = std::numeric_limits<unsigned int>::max();
       unsigned int min_n_zeros_projected    = std::numeric_limits<unsigned int>::max();
 
-      /// Maximum error of the signed distance to the points in the middle of the strip and at a
-      /// distance of 0.7 h from it.
-      number error_distance = 0.;
-
       typename NarrowBandInterfacePoints<2, number>::ProjectionStatistics statistics;
     };
 
@@ -2187,20 +2206,13 @@ namespace MeltPoolDG::LevelSet
      * width 0.4 h in the middle of a row of cells: the points are seeded on the exact zero level
      * set (interpolated on 64^2 cells), and both sides of the strip are unresolved. The
      * reinitialized level set of the cut cells is replaced by -0.1 (strip lost), and the
-     * projection of the subcell distance restores both zeros in each cut cell. The center and the
-     * width of the strip are given relative to h, and the projection optionally uses the
-     * orientation filter or the pinning penalty, or is computed in the continuous level set space
-     * (NarrowBandContinuousReinitialization, coupled projection on the projected cells, or nodal
-     * interpolation of the signed distance for @p transfer = interpolation).
+     * projection of the subcell distance in the continuous level set space
+     * (NarrowBandContinuousReinitialization::project_subcell_distance()) restores both zeros in
+     * each cut cell. The center and the width of the strip are given relative to h.
      */
     SubcellDistanceResult
-    test_subcell_distance_strip(
-      const number                    relative_center    = 0.5,
-      const number                    relative_width     = 0.4,
-      const bool                      orientation_filter = false,
-      const number                    pinning_penalty    = 0.,
-      const bool                      continuous         = false,
-      const NarrowBandSubcellTransfer transfer           = NarrowBandSubcellTransfer::projection)
+    test_subcell_distance_strip(const number relative_center = 0.5,
+                                const number relative_width  = 0.4)
     {
       constexpr int            dim = 2;
       const number             h = 0.25, width = relative_width * h, center = relative_center * h;
@@ -2272,74 +2284,55 @@ namespace MeltPoolDG::LevelSet
       // reinitialized level set, which has lost the strip
       level_set_advected = level_set;
       level_set          = -0.1;
-      if (continuous)
-        {
-          const ReinitializationData<number>                reinit_data;
-          NarrowBandContinuousReinitialization<dim, number> continuous_reinitialization(
-            coarse.mapping,
-            coarse.triangulation,
-            reinit_data,
-            coarse.fe_degree,
-            coarse.fe_collection_cut,
-            pcout);
-          continuous_reinitialization.distribute_dofs(coarse.dof_handler_cut);
-          continuous_reinitialization.interpolate_from_discontinuous(coarse.dof_handler_cut,
-                                                                     level_set);
-          result.statistics = continuous_reinitialization.project_subcell_distance(
-            interface_points, coarse.dof_handler_cut, level_set_advected, 1., 4, transfer);
-          continuous_reinitialization.interpolate_to_discontinuous(coarse.dof_handler_cut,
+      {
+        const ReinitializationData<number>                reinit_data;
+        NarrowBandContinuousReinitialization<dim, number> continuous_reinitialization(
+          coarse.mapping,
+          coarse.triangulation,
+          reinit_data,
+          coarse.fe_degree,
+          coarse.fe_collection_cut,
+          pcout);
+        continuous_reinitialization.distribute_dofs(coarse.dof_handler_cut);
+        continuous_reinitialization.interpolate_from_discontinuous(coarse.dof_handler_cut,
                                                                    level_set);
-        }
-      else
-        result.statistics = interface_points.project_signed_distance(coarse.mapping,
-                                                                     coarse.dof_handler_cut,
-                                                                     level_set_advected,
-                                                                     level_set,
-                                                                     1.,
-                                                                     4,
-                                                                     nullptr,
-                                                                     orientation_filter,
-                                                                     pinning_penalty);
+        result.statistics = continuous_reinitialization.project_subcell_distance(
+          interface_points, coarse.dof_handler_cut, level_set_advected, 1., 4);
+        continuous_reinitialization.interpolate_to_discontinuous(coarse.dof_handler_cut, level_set);
+      }
       check_zeros(level_set, result.error_zeros_projected, result.min_n_zeros_projected);
-
-      result.error_distance =
-        std::max(std::abs(interface_points.signed_distance(dealii::Point<dim>(0.3, center), h) -
-                          0.5 * width),
-                 std::abs(interface_points.signed_distance(
-                            dealii::Point<dim>(0.3, center + 0.5 * width + 0.7 * h), h) +
-                          0.7 * h));
       return result;
     }
 
     /**
-     * Result of test_conservative_insertion().
+     * Result of test_insertion_expansion().
      */
-    struct ConservativeInsertionResult
+    struct InsertionExpansionResult
     {
-      /// Total number of inserted points and sums of the weights of the new points and of the
-      /// increase of the total weight by the insertion over all time steps.
+      /// Total number of inserted points over all time steps.
       unsigned int n_inserted_points = 0;
-      number       inserted_weight   = 0.;
-      number       added_weight      = 0.;
 
-      /// Relative deviation of the total weight from the measure of the expanded interface.
-      number deviation = 0.;
+      /// Statistics after the last insertion and after a second insertion without changes.
+      unsigned int n_points                   = 0;
+      unsigned int n_cut_cells_without_points = 0;
+      unsigned int n_points_in_non_cut_cells  = 0;
+      unsigned int n_inserted_again           = 0;
+
+      /// Maximum deviation of the distances of the points to the center from the expanded radius.
+      number error_radius = 0.;
     };
 
     /**
      * Uniform expansion of a circle (sphere) of radius 0.2 about its center by a factor of three
-     * (x(t) = c + (x_0 - c) exp(a t), a t = ln 3) in 10 time steps with the insertion of new points
-     * in every time step: after each step, the points are located in the narrow band of the
-     * expanded circle (32^2 cells in 2D, 16^3 cells in 3D on [-1,1]^dim, polynomial degree
-     * @p fe_degree, @p n_points_1d points per direction). The spacing of the points grows, and
-     * new points are inserted into the gaps, while the weights of the advected points (Nanson's
-     * formula) already contain the stretched area. Without or with the conservative insertion.
+     * (x(t) = c + (x_0 - c) exp(a t), a t = ln 3) in 10 time steps: after each step, the points
+     * are located in the narrow band of the expanded circle (32^2 cells in 2D, 16^3 cells in 3D on
+     * [-1,1]^dim, polynomial degree @p fe_degree, @p n_points_1d points per direction), and new
+     * points are inserted into the gaps of the stretched point set from the zero level set of the
+     * expanded circle.
      */
     template <int dim>
-    ConservativeInsertionResult
-    test_conservative_insertion(const bool         conservative_insertion,
-                                const unsigned int fe_degree   = 2,
-                                const unsigned int n_points_1d = 3)
+    InsertionExpansionResult
+    test_insertion_expansion(const unsigned int fe_degree = 2, const unsigned int n_points_1d = 3)
     {
       const unsigned int n_refinements = dim == 2 ? 5 : 4;
       const unsigned int n_steps       = 10;
@@ -2348,7 +2341,7 @@ namespace MeltPoolDG::LevelSet
       center[0] = 0.04;
       center[1] = -0.03;
 
-      ConservativeInsertionResult result;
+      InsertionExpansionResult result;
 
       const dealii::Functions::SignedDistance::Sphere<dim> sphere(center, radius);
       NarrowBandFixture<dim> fixture(fe_degree, n_refinements, fe_degree, &sphere);
@@ -2357,13 +2350,11 @@ namespace MeltPoolDG::LevelSet
       dealii::VectorTools::interpolate(fixture.mapping, fixture.dof_handler_cut, sphere, level_set);
 
       const dealii::ConditionalOStream       pcout(std::cout, false);
-      NarrowBandInterfacePoints<dim, number> interface_points(
-        pcout, 2.0, 0.2, 0., conservative_insertion);
+      NarrowBandInterfacePoints<dim, number> interface_points(pcout);
       interface_points.seed(fixture.dof_handler_cut, level_set, n_points_1d);
 
       ContractionVelocity<dim> velocity(center, -std::log(factor));
       const number             time_step = 1. / n_steps;
-      typename NarrowBandInterfacePoints<dim, number>::Statistics statistics;
       for (unsigned int n = 0; n < n_steps; ++n)
         {
           interface_points.advect(velocity, n * time_step, time_step);
@@ -2375,50 +2366,67 @@ namespace MeltPoolDG::LevelSet
                                                   n_refinements,
                                                   fe_degree,
                                                   &sphere_expanded);
-          VectorType             level_set_expanded;
-          fixture_expanded.initialize_vector(fixture_expanded.dof_handler_band, level_set_expanded);
+          VectorType             level_set_expanded, level_set_expanded_band;
+          fixture_expanded.initialize_vector(fixture_expanded.dof_handler_cut, level_set_expanded);
+          fixture_expanded.initialize_vector(fixture_expanded.dof_handler_band,
+                                             level_set_expanded_band);
+          dealii::VectorTools::interpolate(fixture_expanded.mapping,
+                                           fixture_expanded.dof_handler_cut,
+                                           sphere_expanded,
+                                           level_set_expanded);
           dealii::VectorTools::interpolate(fixture_expanded.mapping,
                                            fixture_expanded.dof_handler_band,
                                            sphere_expanded,
-                                           level_set_expanded);
+                                           level_set_expanded_band);
           const std::vector<bool> is_cut_cell =
             NarrowBand::compute_cut_cells(fixture_expanded.dof_handler_band,
-                                          level_set_expanded,
+                                          level_set_expanded_band,
                                           fe_degree);
-          statistics = interface_points.locate(fixture_expanded.dof_handler_band,
-                                               level_set_expanded,
-                                               n_points_1d,
-                                               is_cut_cell);
+          interface_points.locate(fixture_expanded.dof_handler_band,
+                                  level_set_expanded_band,
+                                  n_points_1d,
+                                  is_cut_cell);
+          const auto statistics = interface_points.insert_points(fixture_expanded.dof_handler_cut,
+                                                                 level_set_expanded,
+                                                                 fixture_expanded.dof_handler_band,
+                                                                 n_points_1d);
           result.n_inserted_points += statistics.n_inserted_points;
-          result.inserted_weight += statistics.inserted_weight;
-          result.added_weight += statistics.added_weight;
+          result.n_points                   = statistics.n_points;
+          result.n_cut_cells_without_points = statistics.n_cut_cells_without_points;
+          result.n_points_in_non_cut_cells  = statistics.n_points_in_non_cut_cells;
+
+          if (n + 1 == n_steps)
+            {
+              const auto statistics_again =
+                interface_points.insert_points(fixture_expanded.dof_handler_cut,
+                                               level_set_expanded,
+                                               fixture_expanded.dof_handler_band,
+                                               n_points_1d);
+              result.n_inserted_again =
+                statistics_again.n_inserted_points - statistics.n_inserted_points;
+            }
         }
 
-      const number r = factor * radius;
-      const number measure =
-        dim == 2 ? 2. * dealii::numbers::PI * r : 4. * dealii::numbers::PI * r * r;
-      result.deviation = statistics.total_weight / measure - 1.;
+      for (const auto &x : interface_points.get_points())
+        result.error_radius =
+          std::max(result.error_radius, std::abs(x.distance(center) - factor * radius));
+      result.error_radius = dealii::Utilities::MPI::max(result.error_radius, MPI_COMM_WORLD);
       return result;
     }
 
     /**
      * Rotating circle (radius 0.3, center (0.4, 0), rigid rotation by a quarter turn in 25 time
-     * steps, semi-Lagrangian band, p = 1, 32^2 cells on [-1,1]^2, reinitialization in every time
-     * step, or sub-cycling of the level-set update) with the interface penalty term of the
-     * reinitialization at the zero level set or at
-     * the advected interface points (new points from the level set given by @p point_insertion),
-     * in the level set space @p level_set_space (with the closed-interface correction for the
-     * continuous space). Returns the mean signed radial deviation int_Gamma_h (|x - c| - R) ds /
-     * |Gamma_h| of the discrete interface from the exact circle at the end.
+     * steps, semi-Lagrangian band, p = 1, 32^2 cells on [-1,1]^2, continuous level set space with
+     * the closed-interface correction, reinitialization with the interface penalty term at the
+     * advected interface points in every time step, or sub-cycling of the level-set update).
+     * Returns the mean signed radial deviation int_Gamma_h (|x - c| - R) ds / |Gamma_h| of the
+     * discrete interface from the exact circle at the end.
      */
     template <int dim>
     number
     compute_rotating_circle_radial_deviation(
-      const NarrowBandReinitializationInterface reinitialization_interface,
-      const NarrowBandLevelSetSpace  level_set_space = NarrowBandLevelSetSpace::discontinuous,
-      const NarrowBandPointInsertion point_insertion = NarrowBandPointInsertion::final_level_set,
-      const number                   time_step       = 0.01,
-      const number                   level_set_update_cfl = 0.,
+      const number                              time_step            = 0.01,
+      const number                              level_set_update_cfl = 0.,
       const NarrowBandSubcyclingCharacteristics characteristics =
         NarrowBandSubcyclingCharacteristics::integration)
     {
@@ -2435,9 +2443,7 @@ namespace MeltPoolDG::LevelSet
 
       NarrowBandData<number> narrow_band_data;
       narrow_band_data.type                             = NarrowBandType::semi_lagrangian;
-      narrow_band_data.reinitialization_interface       = reinitialization_interface;
-      narrow_band_data.level_set_space                  = level_set_space;
-      narrow_band_data.advected_points.point_insertion  = point_insertion;
+      narrow_band_data.level_set_space                  = NarrowBandLevelSetSpace::continuous;
       narrow_band_data.level_set_update_cfl             = level_set_update_cfl;
       narrow_band_data.level_set_update_characteristics = characteristics;
 
@@ -2592,11 +2598,6 @@ namespace MeltPoolDG::LevelSet
       narrow_band_data.type                   = NarrowBandType::semi_lagrangian;
       narrow_band_data.level_set_space        = NarrowBandLevelSetSpace::continuous;
       narrow_band_data.reinitialization_faces = NarrowBandReinitializationFaces::interface_faces;
-      narrow_band_data.reinitialization_interface =
-        NarrowBandReinitializationInterface::advected_points;
-      narrow_band_data.advected_points.unresolved_cells =
-        NarrowBandUnresolvedCells::subcell_distance;
-      narrow_band_data.advected_points.subcell_coupling     = NarrowBandSubcellCoupling::prescribed;
       narrow_band_data.advected_points.points_per_direction = 3;
       narrow_band_data.advected_points.merge_distance       = merge_distance;
 
@@ -2845,11 +2846,6 @@ namespace MeltPoolDG::LevelSet
       narrow_band_data.type                   = NarrowBandType::semi_lagrangian;
       narrow_band_data.level_set_space        = NarrowBandLevelSetSpace::continuous;
       narrow_band_data.reinitialization_faces = NarrowBandReinitializationFaces::interface_faces;
-      narrow_band_data.reinitialization_interface =
-        NarrowBandReinitializationInterface::advected_points;
-      narrow_band_data.advected_points.unresolved_cells =
-        NarrowBandUnresolvedCells::subcell_distance;
-      narrow_band_data.advected_points.subcell_coupling     = NarrowBandSubcellCoupling::prescribed;
       narrow_band_data.advected_points.points_per_direction = 3;
       narrow_band_data.advected_points.merge_distance       = merge_distance;
 
@@ -3347,9 +3343,9 @@ namespace MeltPoolDG::LevelSet
       scratch_data.set_mapping(std::make_shared<dealii::MappingQ<dim>>(1));
 
       NarrowBandData<number> narrow_band_data;
-      narrow_band_data.type                                   = NarrowBandType::semi_lagrangian;
-      narrow_band_data.continuous_level_set.enable            = true;
-      narrow_band_data.continuous_level_set.interface_penalty = interface_penalty;
+      narrow_band_data.type                                             = NarrowBandType::extension;
+      narrow_band_data.continuous_level_set.enable                      = true;
+      narrow_band_data.continuous_level_set.interface_penalty           = interface_penalty;
       narrow_band_data.continuous_level_set.linear_solver.rel_tolerance = 1e-13;
 
       ReinitializationData<number> reinit_data;
@@ -3671,10 +3667,10 @@ namespace MeltPoolDG::LevelSet
       }
   }
 
-  TEST(NarrowBandLevelSetTest, SemiLagrangianZeroVelocityDiscontinuous2D)
+  TEST(NarrowBandLevelSetTest, SemiLagrangianZeroVelocity2D)
   {
     // with a vanishing velocity, the advected level set equals the old one also at the nodes on
-    // the faces, where the level set jumps
+    // the faces between the cut cells
     for (unsigned int degree = 1; degree <= 3; ++degree)
       EXPECT_LT(compute_semi_lagrangian_zero_velocity_error<2>(degree), 1e-12);
   }
@@ -3683,80 +3679,80 @@ namespace MeltPoolDG::LevelSet
   {
     const auto result = test_interface_points_circle<2>();
 
-    // the surface quadratures of the cells reproduce the seeded points and their weights
+    // the surface quadratures of the cells reproduce the seeded points, their weights sum up to
+    // the length of the discrete interface
     EXPECT_LT(result.error_points, 1e-12);
-    EXPECT_LT(result.error_weights, 1e-12);
     EXPECT_NEAR(result.length, 2. * dealii::numbers::PI * 0.3, 0.03);
 
-    // seeded points: all points in cut cells, every cut cell contains points
+    // seeded points: all points in cut cells, every cut cell contains points; the Gauss points of
+    // neighboring cells closer than the minimum spacing h / (3 n) at their common face are removed
+    // (observed: 4 of 40)
     EXPECT_GT(result.initial.n_points, 0U);
     EXPECT_EQ(result.initial.n_points_outside, 0U);
     EXPECT_EQ(result.initial.n_inserted_points, 0U);
-    EXPECT_EQ(result.initial.n_merged_points, 0U);
+    EXPECT_LE(result.initial.n_spacing_removed_points, 4U);
     EXPECT_EQ(result.initial.n_points_in_non_cut_cells, 0U);
     EXPECT_EQ(result.initial.n_cut_cells_without_points, 0U);
 
-    // full rigid rotation: the points return to their initial positions (RK4)
+    // full rigid rotation: the points and their normal vectors return to their initial values
+    // (RK4)
     EXPECT_LT(result.error_rotation, 1e-6);
     EXPECT_EQ(result.rotated.n_points, result.initial.n_points);
-    EXPECT_EQ(result.rotated.n_inserted_points, 0U);
+    EXPECT_EQ(result.n_owned_points_rotated, result.rotated.n_points);
+    EXPECT_EQ(result.n_unique_points_rotated, result.rotated.n_points);
+    EXPECT_EQ(result.rotated.n_spacing_removed_points, 0U);
     EXPECT_EQ(result.rotated.n_points_in_non_cut_cells, 0U);
 
     // larger circle: the initial points are not supported by its level set (|phi| = 0.4 h) and
-    // removed, the points are seeded anew on its zero level set
-    EXPECT_EQ(result.larger.n_unsupported_points, result.initial.n_points);
+    // removed, the points are inserted anew from its zero level set
+    EXPECT_EQ(result.larger.n_unsupported_points,
+              result.initial.n_points + result.initial.n_spacing_removed_points);
     EXPECT_GT(result.larger.n_inserted_points, 0U);
     EXPECT_EQ(result.larger.n_points, result.larger.n_inserted_points);
     EXPECT_EQ(result.larger.n_points_in_non_cut_cells, 0U);
     EXPECT_EQ(result.larger.n_cut_cells_without_points, 0U);
 
-    // contraction: merged points, at most 2 (p+1) points per cell, the weights of the advected
-    // points are contracted by the factor of three, and their sum is preserved by the merging
-    EXPECT_GT(result.contracted.n_merged_points, 0U);
+    // contraction: the compressed points closer than h / (3 n) to an older point are removed,
+    // the remaining points lie on the contracted circle
+    EXPECT_GT(result.contracted.n_spacing_removed_points, 0U);
     EXPECT_EQ(result.contracted.n_points_outside, 0U);
-    EXPECT_LE(result.max_n_points_per_cell, 4U);
-    EXPECT_LT(result.error_weights_contraction, 1e-6);
+    EXPECT_EQ(result.contracted.n_points + result.contracted.n_spacing_removed_points,
+              result.initial.n_points);
+    // the minimum spacing h / (3 n) of the points of the same orientation bounds the number of
+    // points on the piece of the circle in a cell (length < sqrt(2) h): 3 n sqrt(2) + 1 < 10
+    EXPECT_LE(result.max_n_points_per_cell, 9U);
     EXPECT_LT(result.error_contraction, 0.01);
   }
 
-  TEST(NarrowBandLevelSetTest, ConservativeInsertion)
+  TEST(NarrowBandLevelSetTest, InsertionExpansion)
   {
     // uniform expansion of a circle and a sphere by a factor of three with the insertion of new
-    // points in every time step: the same points are inserted with and without the conservative
-    // insertion; without it, the weights of the new points are counted in addition to the
-    // stretched weights of the advected points (observed deviation of the total weight from the
-    // measure of the interface: 0.24 for p = 2, n = 3 and for p = 1, n = 2 in 2D, 0.42 in 3D);
-    // with it, the sums of the weights of the cells are conserved, and the total weight
-    // approximates the measure of the interface (0.038, 0.074 and 0.016; the remaining increase
-    // comes from new points in cells without existing points, which the interface enters within
-    // a time step)
-    const auto check = [](const ConservativeInsertionResult &plain,
-                          const ConservativeInsertionResult &conservative,
-                          const number                       max_deviation_conservative,
-                          const number                       min_deviation_plain) {
-      EXPECT_GT(plain.n_inserted_points, 0U);
-      EXPECT_EQ(conservative.n_inserted_points, plain.n_inserted_points);
-      EXPECT_NEAR(plain.added_weight, plain.inserted_weight, 1e-12);
-      EXPECT_NEAR(conservative.inserted_weight, plain.inserted_weight, 1e-12);
-      EXPECT_LT(conservative.added_weight, 0.5 * conservative.inserted_weight);
-      EXPECT_GT(plain.deviation, min_deviation_plain);
-      EXPECT_LT(std::abs(conservative.deviation), max_deviation_conservative);
+    // points in every time step: new points fill the gaps of the stretched point set (every Gauss
+    // point of the zero level set is closer than h / n to a point, i.e., a second insertion does
+    // not add points; cut cells with a small piece of the interface may remain without points),
+    // and all points lie on the expanded circle (sphere) up to the interpolation error of the
+    // level set (observed: 0.0056 h for p = 2 and 0.097 h for p = 1 in 2D, 0.028 h for p = 2 in
+    // 3D)
+    const auto check = [](const InsertionExpansionResult &result, const number max_error) {
+      EXPECT_GT(result.n_inserted_points, 0U);
+      EXPECT_EQ(result.n_points_in_non_cut_cells, 0U);
+      EXPECT_EQ(result.n_inserted_again, 0U);
+      EXPECT_LT(result.error_radius, max_error);
     };
-    check(test_conservative_insertion<2>(false), test_conservative_insertion<2>(true), 0.06, 0.2);
-    check(test_conservative_insertion<2>(false, 1, 2),
-          test_conservative_insertion<2>(true, 1, 2),
-          0.1,
-          0.2);
-    check(test_conservative_insertion<3>(false), test_conservative_insertion<3>(true), 0.03, 0.35);
+    check(test_insertion_expansion<2>(), 0.02 * 2. / 32.);
+    check(test_insertion_expansion<2>(1, 2), 0.15 * 2. / 32.);
+    check(test_insertion_expansion<3>(), 0.05 * 2. / 16.);
   }
 
   TEST(NarrowBandLevelSetTest, InterfacePointsPerDirection2D)
   {
     // Seeding with n = 2 (p + 1 for p = 1) and n = 4 Gauss points per direction on the circle of
-    // radius 0.3 (16^2 cells): every piece of the interface in a cut cell gets n points, the sum
-    // of the weights is the length of the discrete interface in both cases (up to the accuracy of
-    // the surface quadratures, observed difference 5e-5), no point is inserted and no point is
-    // merged (at most 2 n points per cell in 2D), and every cut cell contains points.
+    // radius 0.3 (16^2 cells): every piece of the interface in a cut cell gets n points (before the
+    // removal of the Gauss points of neighboring cells closer than the minimum spacing h / (3 n)
+    // at their common face), the sum of the weights of the surface quadratures of the cells is the
+    // length of the discrete interface in both cases (up to the accuracy of the surface
+    // quadratures, observed difference 5e-5), no point is inserted, and every cut cell contains
+    // points.
     constexpr int      dim    = 2;
     const number       radius = 0.3;
     dealii::Point<dim> center;
@@ -3792,42 +3788,24 @@ namespace MeltPoolDG::LevelSet
           interface_points.locate(fixture.dof_handler_band, level_set_band, n, is_cut_cell);
 
         EXPECT_EQ(statistics.n_inserted_points, 0U);
-        EXPECT_EQ(statistics.n_merged_points, 0U);
         EXPECT_EQ(statistics.n_points_outside, 0U);
         EXPECT_EQ(statistics.n_cut_cells_without_points, 0U);
 
-        n_points[k] = statistics.n_points;
-        for (const auto weight : interface_points.get_weights())
-          length[k] += weight;
+        n_points[k] = statistics.n_points + statistics.n_spacing_removed_points;
+        for (const auto &cell : fixture.triangulation.active_cell_iterators())
+          if (cell->is_locally_owned())
+            {
+              const auto   quadrature = interface_points.get_surface_quadrature(cell);
+              const number h          = cell->vertex(1)[0] - cell->vertex(0)[0];
+              for (unsigned int q = 0; q < quadrature.size(); ++q)
+                length[k] += quadrature.weight(q) * std::pow(h, dim - 1);
+            }
+        length[k] = dealii::Utilities::MPI::sum(length[k], MPI_COMM_WORLD);
       }
 
     EXPECT_EQ(n_points[1], 2 * n_points[0]);
     EXPECT_NEAR(length[0], length[1], 1e-4);
     EXPECT_NEAR(length[0], 2. * dealii::numbers::PI * radius, 0.03);
-  }
-
-  TEST(NarrowBandLevelSetTest, ReinitializationAdvectedPoints2D)
-  {
-    const number deviation_zero_level_set = compute_rotating_circle_radial_deviation<2>(
-      NarrowBandReinitializationInterface::zero_level_set);
-    const number deviation_advected_points = compute_rotating_circle_radial_deviation<2>(
-      NarrowBandReinitializationInterface::advected_points);
-
-    // insertion of new points from the advected level set (instead of the reinitialized level
-    // set), continuous level set space with the closed-interface correction
-    const number deviation_advected_insertion = compute_rotating_circle_radial_deviation<2>(
-      NarrowBandReinitializationInterface::advected_points,
-      NarrowBandLevelSetSpace::discontinuous,
-      NarrowBandPointInsertion::advected_level_set);
-    const number deviation_continuous = compute_rotating_circle_radial_deviation<2>(
-      NarrowBandReinitializationInterface::advected_points, NarrowBandLevelSetSpace::continuous);
-
-    // p = 1: the interpolation of the advected signed distance function shrinks the circle; the
-    // advected interface points remove this drift
-    EXPECT_LT(deviation_zero_level_set, -1e-3);
-    EXPECT_LT(std::abs(deviation_advected_points), 0.2 * std::abs(deviation_zero_level_set));
-    EXPECT_LT(std::abs(deviation_advected_insertion), 0.2 * std::abs(deviation_zero_level_set));
-    EXPECT_LT(std::abs(deviation_continuous), 0.2 * std::abs(deviation_zero_level_set));
   }
 
   TEST(NarrowBandLevelSetTest, SemiLagrangianSubcycling2D)
@@ -3848,13 +3826,7 @@ namespace MeltPoolDG::LevelSet
                               const number                              cfl,
                               const NarrowBandSubcyclingCharacteristics characteristics =
                                 NarrowBandSubcyclingCharacteristics::integration) {
-      return compute_rotating_circle_radial_deviation<2>(
-        NarrowBandReinitializationInterface::advected_points,
-        NarrowBandLevelSetSpace::continuous,
-        NarrowBandPointInsertion::final_level_set,
-        time_step,
-        cfl,
-        characteristics);
+      return compute_rotating_circle_radial_deviation<2>(time_step, cfl, characteristics);
     };
     const number reference      = deviation(0.01, 0.);
     const number small_steps    = deviation(0.001, 0.);
@@ -3945,7 +3917,7 @@ namespace MeltPoolDG::LevelSet
       {
         dealii::Tensor<1, 2> uniform_velocity;
         uniform_velocity[1] = velocity;
-        const number error = compute_merging_circles_length_error<2>(0.05, uniform_velocity);
+        const number error  = compute_merging_circles_length_error<2>(0.05, uniform_velocity);
         EXPECT_LT(std::abs(error), 6e-3);
       }
   }
@@ -3971,99 +3943,22 @@ namespace MeltPoolDG::LevelSet
 
   TEST(NarrowBandLevelSetTest, SubcellDistanceStrip2D)
   {
-    const auto result = test_subcell_distance_strip();
-
-    // the cut cells of the strip (one row of eight cells) are unresolved and projected
-    EXPECT_EQ(result.statistics.n_cells, 8U);
-    EXPECT_EQ(result.statistics.n_rejected_cells, 0U);
-
-    // exact signed distance to the flat patches of the points
-    EXPECT_LT(result.error_distance, 1e-3);
-
-    // the projection restores both zeros in every cut cell (L2-projection of the distance with
-    // the kink on the medial axis onto Q2: zeros within 0.05 h)
-    EXPECT_EQ(result.min_n_zeros_interpolated, 2U);
-    EXPECT_EQ(result.min_n_zeros_projected, 2U);
-    EXPECT_LT(result.error_zeros_projected, 0.05 * 0.25);
-  }
-
-  TEST(NarrowBandLevelSetTest, SubcellDistanceOrientationFilter2D)
-  {
-    // Strip of width 0.75 h, which contains the face y = 0 in the ratio 1:3: the sides of the strip
-    // lie in two rows of cells, and the medial axis lies inside the cells of the upper row. With
-    // all points, the kink of the distance on the medial axis shifts the zero of the upper cells;
-    // with the orientation filter, every cell only uses the points of its side (observed: 0.034 h
-    // and 0.0003 h).
-    const auto all_points = test_subcell_distance_strip(0.1875, 0.75, false);
-    const auto filtered   = test_subcell_distance_strip(0.1875, 0.75, true);
-
-    EXPECT_EQ(all_points.statistics.n_filtered_cells, 0U);
-    EXPECT_EQ(filtered.statistics.n_filtered_cells, filtered.statistics.n_cells);
-    EXPECT_EQ(filtered.min_n_zeros_projected, 1U);
-    EXPECT_GT(all_points.error_zeros_projected, 0.01 * 0.25);
-    EXPECT_LT(filtered.error_zeros_projected, 1e-3 * 0.25);
-  }
-
-  TEST(NarrowBandLevelSetTest, SubcellDistancePinned2D)
-  {
-    // Strip of width 0.75 h, whose sides lie in two rows of cells (see
-    // SubcellDistanceOrientationFilter2D): the distance to all points has its kink on the medial
-    // axis inside the cells of the upper row, and the pinning penalty keeps the zero of these
-    // cells on their points (observed: 0.034 h without and 0.00025 h with pinning).
-    const auto plain  = test_subcell_distance_strip(0.1875, 0.75, false, 0.);
-    const auto pinned = test_subcell_distance_strip(0.1875, 0.75, false, 1000.);
-
-    EXPECT_EQ(plain.statistics.n_pinned_cells, 0U);
-    EXPECT_EQ(pinned.statistics.n_pinned_cells, pinned.statistics.n_cells);
-    EXPECT_EQ(pinned.statistics.n_filtered_cells, 0U);
-    EXPECT_EQ(pinned.min_n_zeros_projected, 1U);
-    EXPECT_GT(plain.error_zeros_projected, 0.01 * 0.25);
-    EXPECT_LT(pinned.error_zeros_projected, 2e-3 * 0.25);
-
-    // strip of width 0.4 h inside one row of cells: every cut cell contains points of both
-    // orientations and is not pinned
-    const auto both_sides = test_subcell_distance_strip(0.5, 0.4, false, 1000.);
-    EXPECT_EQ(both_sides.statistics.n_cells, 8U);
-    EXPECT_EQ(both_sides.statistics.n_pinned_cells, 0U);
-    EXPECT_EQ(both_sides.min_n_zeros_projected, 2U);
-  }
-
-  TEST(NarrowBandLevelSetTest, SubcellDistanceContinuous2D)
-  {
-    // Subcell distance in the continuous level set space (coupled projection on the projected
-    // cells): the strip of width 0.4 h inside one row of cells keeps both zeros in every cut cell,
-    // and the strip of width 0.75 h, whose sides lie in two rows of cells, keeps one zero per cell
-    // (observed: 0.050 h and 0.047 h; discontinuous: 0.049 h and 0.034 h).
-    const auto one_row  = test_subcell_distance_strip(0.5, 0.4, false, 0., true);
-    const auto two_rows = test_subcell_distance_strip(0.1875, 0.75, false, 0., true);
+    // Subcell distance in the continuous level set space (projection on the projected cells): the
+    // strip of width 0.4 h inside one row of cells (the cut cells of the strip, one row of eight
+    // cells, are unresolved and projected) keeps both zeros in every cut cell, and the strip of
+    // width 0.75 h, whose sides lie in two rows of cells, keeps one zero per cell (L2-projection
+    // of the distance with the kink on the medial axis onto Q2; observed: 0.050 h and 0.047 h).
+    const auto one_row  = test_subcell_distance_strip(0.5, 0.4);
+    const auto two_rows = test_subcell_distance_strip(0.1875, 0.75);
 
     EXPECT_EQ(one_row.statistics.n_cells, 8U);
+    EXPECT_EQ(one_row.statistics.n_rejected_cells, 0U);
+    EXPECT_EQ(one_row.min_n_zeros_interpolated, 2U);
     EXPECT_EQ(one_row.min_n_zeros_projected, 2U);
     EXPECT_LT(one_row.error_zeros_projected, 0.06 * 0.25);
     EXPECT_EQ(two_rows.statistics.n_cells, 16U);
     EXPECT_EQ(two_rows.min_n_zeros_projected, 1U);
     EXPECT_LT(two_rows.error_zeros_projected, 0.06 * 0.25);
-  }
-
-  TEST(NarrowBandLevelSetTest, SubcellDistanceInterpolation2D)
-  {
-    // Nodal interpolation of the subcell distance in the continuous level set space: the signed
-    // distance to the points is the exact distance to the strip at the nodes, i.e., the
-    // interpolated subcell distance reproduces the nodal interpolation of the exact strip
-    // (observed for the strip of width 0.4 h inside one row of cells: zeros 0.116 h from the
-    // exact zeros for both, the projection: 0.050 h). The selection of the cells (and the sign
-    // check) is the same as for the projection.
-    const auto projected    = test_subcell_distance_strip(0.5, 0.4, false, 0., true);
-    const auto interpolated = test_subcell_distance_strip(
-      0.5, 0.4, false, 0., true, NarrowBandSubcellTransfer::interpolation);
-
-    EXPECT_EQ(interpolated.statistics.n_cells, projected.statistics.n_cells);
-    EXPECT_EQ(interpolated.statistics.n_rejected_cells, projected.statistics.n_rejected_cells);
-    EXPECT_EQ(interpolated.min_n_zeros_projected, 2U);
-    EXPECT_NEAR(interpolated.error_zeros_projected,
-                interpolated.error_zeros_interpolated,
-                2e-3 * 0.25);
-    EXPECT_GT(interpolated.error_zeros_projected, 2. * projected.error_zeros_projected);
   }
 
   TEST(NarrowBandLevelSetTest, ContinuousReinitializationCircle2D)
@@ -4137,87 +4032,13 @@ namespace MeltPoolDG::LevelSet
     }
   }
 
-  TEST(NarrowBandLevelSetTest, SignedDistanceToPatchesShell3D)
-  {
-    // Points seeded on a thin spherical shell (radii 0.45 and 0.75, width 1.2 h, p = 2, 8^3
-    // cells on [-1,1]^3), i.e., two close branches of opposite orientation: the signed distance to
-    // the patches of the nearest points (24 in 3D) equals the minimum distance to the patches of
-    // all points (brute force) at points between and around the branches, and its sign is the side
-    // of the closest patch. With the 8 nearest points (as in 2D), the distance was overestimated by
-    // up to 8.2e-4 (0.003 h): the closest patch is not always among them in 3D.
-    constexpr int                                       dim       = 3;
-    const unsigned int                                  fe_degree = 2;
-    const number                                        h         = 0.25;
-    const number                                        radius = 0.6, half_width = 0.15;
-    const dealii::ScalarFunctionFromFunctionObject<dim> shell(
-      [&](const dealii::Point<dim> &p) { return half_width - std::abs(p.norm() - radius); });
-
-    NarrowBandFixture<dim> fixture(fe_degree, 3, fe_degree, &shell);
-    VectorType             level_set;
-    fixture.initialize_vector(fixture.dof_handler_cut, level_set);
-    dealii::VectorTools::interpolate(fixture.mapping, fixture.dof_handler_cut, shell, level_set);
-
-    const dealii::ConditionalOStream       pcout(std::cout, false);
-    NarrowBandInterfacePoints<dim, number> interface_points(pcout);
-    interface_points.seed(fixture.dof_handler_cut, level_set, fe_degree + 1);
-
-    const auto &points  = interface_points.get_points();
-    const auto &weights = interface_points.get_weights();
-    const auto &normals = interface_points.get_normals();
-    ASSERT_GT(points.size(), 1000U);
-
-    // brute force: patch of each point (disk of the area of its weight, at most of radius h)
-    const auto brute_force = [&](const dealii::Point<dim> &x) {
-      number min_distance = std::numeric_limits<number>::max(), sign = 0.;
-      for (unsigned int k = 0; k < points.size(); ++k)
-        {
-          const number patch_radius      = std::min(std::sqrt(weights[k] / dealii::numbers::PI), h);
-          const dealii::Tensor<1, dim> d = x - points[k];
-          const number                 normal_distance  = normals[k] * d;
-          const number                 tangent_distance = (d - normal_distance * normals[k]).norm();
-          const number                 distance         = std::sqrt(
-            normal_distance * normal_distance +
-            dealii::Utilities::fixed_power<2>(std::max(0., tangent_distance - patch_radius)));
-          if (distance < min_distance)
-            {
-              min_distance = distance;
-              sign         = normal_distance > 0. ? 1. : -1.;
-            }
-        }
-      return sign * min_distance;
-    };
-
-    // points in the octant x, y, z > 0 with radii between 0.3 and 0.9 (deterministic sequence)
-    number       max_error     = 0.;
-    unsigned int n_wrong_signs = 0;
-    for (unsigned int i = 0; i < 400; ++i)
-      {
-        const number r     = 0.3 + 0.6 * std::fmod(0.618033988749895 * (i + 1), 1.);
-        const number theta = 0.5 * dealii::numbers::PI * std::fmod(0.754877666246693 * (i + 1), 1.);
-        const number phi   = 0.5 * dealii::numbers::PI * std::fmod(0.569840290998053 * (i + 1), 1.);
-        const dealii::Point<dim> x(r * std::sin(theta) * std::cos(phi),
-                                   r * std::sin(theta) * std::sin(phi),
-                                   r * std::cos(theta));
-        const number             distance           = interface_points.signed_distance(x, h);
-        const number             distance_reference = brute_force(x);
-        max_error =
-          std::max<number>(max_error, std::abs(std::abs(distance) - std::abs(distance_reference)));
-        if (std::abs(distance_reference) > 1e-3 and distance * distance_reference < 0.)
-          ++n_wrong_signs;
-      }
-
-    EXPECT_LT(max_error, 1e-12);
-    EXPECT_EQ(n_wrong_signs, 0U);
-  }
-
   TEST(NarrowBandLevelSetTest, InterfacePointsInsertionFinalLevelSet2D)
   {
     // The points seeded on a circle (radius 0.3) are not supported by the advected level set of a
-    // larger circle (radius 0.3 + 0.4 h) and removed. Without insertion in locate(), the gaps are
-    // filled by insert_points() from the final level set of the cut cells (here: the initial
-    // circle, e.g., after the reinitialization with other points), i.e., the new points are the
-    // seeded points again, and not the points of the zero level set of the advected level set
-    // (insertion in locate()).
+    // larger circle (radius 0.3 + 0.4 h) and removed by locate(). The gaps are filled by
+    // insert_points() from the final level set of the cut cells (here: the initial circle, e.g.,
+    // after the reinitialization with other points), i.e., the new points are the seeded points
+    // again, and not the points of the zero level set of the advected level set.
     constexpr int      dim    = 2;
     const number       radius = 0.3;
     const number       h      = 2. / 16.;
@@ -4238,47 +4059,55 @@ namespace MeltPoolDG::LevelSet
     const std::vector<bool> is_cut_cell =
       NarrowBand::compute_cut_cells(fixture.dof_handler_band, level_set_larger, 1);
 
-    const dealii::ConditionalOStream pcout(std::cout, false);
+    // points of all processes
+    const auto gather = [](const std::vector<dealii::Point<dim>> &points) {
+      std::vector<std::pair<dealii::Point<dim>, dealii::Tensor<1, dim>>> all;
+      for (const auto &part : dealii::Utilities::MPI::all_gather(MPI_COMM_WORLD, points))
+        for (const auto &point : part)
+          all.emplace_back(point, dealii::Tensor<1, dim>());
+      std::vector<dealii::Point<dim>> result;
+      for (const auto &[point, normal] : unique_points(all))
+        result.push_back(point);
+      return result;
+    };
 
-    // insertion in locate(): points on the zero level set of the advected level set (larger
-    // circle, interpolation error of p = 1 observed: 0.035 h)
-    NarrowBandInterfacePoints<dim, number> points_advected(pcout);
-    points_advected.seed(fixture.dof_handler_cut, level_set, 2);
-    const unsigned int n_seeded = points_advected.get_points().size();
-    const auto         statistics =
-      points_advected.locate(fixture.dof_handler_band, level_set_larger, 2, is_cut_cell, true);
-    EXPECT_EQ(statistics.n_unsupported_points, n_seeded);
-    EXPECT_EQ(statistics.n_inserted_points, statistics.n_points);
-    for (const auto &point : points_advected.get_points())
-      EXPECT_NEAR(point.distance(center), radius + 0.4 * h, 0.1 * h);
-
-    // insertion after the reinitialization: points on the final level set
-    NarrowBandInterfacePoints<dim, number> points_final(pcout);
-    points_final.seed(fixture.dof_handler_cut, level_set, 2);
-    const auto seeded_points = points_final.get_points();
-    const auto statistics_located =
-      points_final.locate(fixture.dof_handler_band, level_set_larger, 2, is_cut_cell, false);
+    const dealii::ConditionalOStream       pcout(std::cout, false);
+    NarrowBandInterfacePoints<dim, number> interface_points(pcout);
+    interface_points.seed(fixture.dof_handler_cut, level_set, 2);
+    const auto         seeded_points = gather(interface_points.get_points());
+    const unsigned int n_seeded      = seeded_points.size();
+    const auto         statistics_located =
+      interface_points.locate(fixture.dof_handler_band, level_set_larger, 2, is_cut_cell);
     EXPECT_EQ(statistics_located.n_unsupported_points, n_seeded);
     EXPECT_EQ(statistics_located.n_inserted_points, 0U);
     EXPECT_EQ(statistics_located.n_points, 0U);
-    EXPECT_TRUE(points_final.is_located());
+    EXPECT_TRUE(interface_points.is_located());
 
-    const auto statistics_final =
-      points_final.insert_points(fixture.dof_handler_cut, level_set, fixture.dof_handler_band, 2);
+    // insertion after the reinitialization: points on the final level set
+    const auto statistics_final = interface_points.insert_points(fixture.dof_handler_cut,
+                                                                 level_set,
+                                                                 fixture.dof_handler_band,
+                                                                 2);
     EXPECT_EQ(statistics_final.n_unsupported_points, n_seeded);
     EXPECT_EQ(statistics_final.n_inserted_points, n_seeded);
     EXPECT_EQ(statistics_final.n_points, n_seeded);
     EXPECT_EQ(statistics_final.n_cut_cells_without_points, 0U);
     EXPECT_EQ(statistics_final.n_points_in_non_cut_cells, 0U);
-    ASSERT_EQ(points_final.get_points().size(), seeded_points.size());
     number error = 0.;
-    for (unsigned int k = 0; k < seeded_points.size(); ++k)
-      error = std::max<number>(error, points_final.get_points()[k].distance(seeded_points[k]));
+    for (const auto &point : gather(interface_points.get_points()))
+      {
+        number distance = std::numeric_limits<number>::max();
+        for (const auto &seeded : seeded_points)
+          distance = std::min(distance, point.distance(seeded));
+        error = std::max(error, distance);
+      }
     EXPECT_LT(error, 1e-14);
 
     // a second insertion does not add points (no gaps)
-    const auto statistics_again =
-      points_final.insert_points(fixture.dof_handler_cut, level_set, fixture.dof_handler_band, 2);
+    const auto statistics_again = interface_points.insert_points(fixture.dof_handler_cut,
+                                                                 level_set,
+                                                                 fixture.dof_handler_band,
+                                                                 2);
     EXPECT_EQ(statistics_again.n_points, n_seeded);
   }
 
@@ -4438,10 +4267,12 @@ namespace MeltPoolDG::LevelSet
       scratch_data.set_mapping(std::make_shared<dealii::MappingQ<dim>>(1));
 
       NarrowBandData<number> narrow_band_data;
-      narrow_band_data.type                                   = NarrowBandType::semi_lagrangian;
-      narrow_band_data.continuous_level_set.enable            = true;
-      narrow_band_data.continuous_level_set.sign_constraints  = sign_constraints;
-      narrow_band_data.continuous_level_set.interface_penalty = 100.;
+      // advected band with the tracked signs of the cells, which are not cut (sign constraints)
+      narrow_band_data.type                        = NarrowBandType::advected_layers;
+      narrow_band_data.extension.redistancing      = NarrowBandRedistancing::signed_distance;
+      narrow_band_data.continuous_level_set.enable = true;
+      narrow_band_data.continuous_level_set.sign_constraints            = sign_constraints;
+      narrow_band_data.continuous_level_set.interface_penalty           = 100.;
       narrow_band_data.continuous_level_set.linear_solver.rel_tolerance = 1e-13;
       narrow_band_data.check_input_parameters(2);
 
@@ -4576,24 +4407,21 @@ namespace MeltPoolDG::LevelSet
     // band (with the downstream neighbor activation and small cut cells) and the advected band.
     {
       NarrowBandData<number> data;
-      data.type                       = NarrowBandType::semi_lagrangian;
-      data.reinitialization_interface = NarrowBandReinitializationInterface::advected_points;
-      data.level_set_space            = NarrowBandLevelSetSpace::continuous;
+      data.type            = NarrowBandType::semi_lagrangian;
+      data.level_set_space = NarrowBandLevelSetSpace::continuous;
       EXPECT_EQ(compute_restart_difference<2>(data, 0.01, 6, 6, "restart_test_semi_lagrangian"),
                 0.);
     }
     {
       NarrowBandData<number> data;
-      data.type                       = NarrowBandType::semi_lagrangian;
-      data.reinitialization_interface = NarrowBandReinitializationInterface::advected_points;
-      data.level_set_space            = NarrowBandLevelSetSpace::continuous;
-      data.level_set_update_cfl       = 0.5;
+      data.type                 = NarrowBandType::semi_lagrangian;
+      data.level_set_space      = NarrowBandLevelSetSpace::continuous;
+      data.level_set_update_cfl = 0.5;
       EXPECT_EQ(compute_restart_difference<2>(data, 0.002, 7, 9, "restart_test_subcycling"), 0.);
     }
     {
       NarrowBandData<number> data;
       data.type                             = NarrowBandType::semi_lagrangian;
-      data.reinitialization_interface       = NarrowBandReinitializationInterface::advected_points;
       data.level_set_space                  = NarrowBandLevelSetSpace::continuous;
       data.level_set_update_cfl             = 0.5;
       data.level_set_update_characteristics = NarrowBandSubcyclingCharacteristics::map;

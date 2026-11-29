@@ -33,12 +33,8 @@
     "reinitialization frequency": 1,
     "level set space": "continuous",
     "reinitialization faces": "interface_faces",
-    "reinitialization interface": "advected_points",
     "advected points": {
-      "unresolved cells": "subcell_distance",
-      "subcell coupling": "prescribed",
-      "points per direction": 3,
-      "conservative insertion": true
+      "points per direction": 3
     }
   },
   "reinitialization": {

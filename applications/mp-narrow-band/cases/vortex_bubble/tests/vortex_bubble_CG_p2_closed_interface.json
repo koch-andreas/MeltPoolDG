@@ -1,9 +1,9 @@
 {
   "$schema": "../../../parameters.schema.json",
   "base": {
-    "case name": "breakup_circles",
+    "case name": "vortex_bubble",
     "dimension": 2,
-    "global refinements": 5,
+    "global refinements": 4,
     "do print parameters": false,
     "fe": {
       "degree": 2,
@@ -12,19 +12,18 @@
     "verbosity level": 0
   },
   "case specific": {
-    "center point": "0.013, 0.",
-    "radius": 0.24,
-    "distance": 0.46,
-    "velocity": 0.25
+    "center point": "0.5, 0.75",
+    "radius": 0.15,
+    "T": 0.5
   },
   "time stepping": {
     "start time": 0.0,
     "end time": 0.5,
-    "time step size": 0.01
+    "time step size": 0.002
   },
   "output": {
     "do user defined postprocessing": true,
-    "write frequency": 10,
+    "write frequency": 50,
     "paraview": {
       "enable": false
     }
@@ -33,15 +32,13 @@
     "type": "semi_lagrangian",
     "reinitialization frequency": 1,
     "level set space": "continuous",
-    "closed interface correction": true,
     "reinitialization faces": "interface_faces",
-    "reinitialization interface": "advected_points",
+    "level set update cfl": 0.5,
+    "level set update characteristics": "map",
+    "level set layers": 0,
+    "closed interface correction": true,
     "advected points": {
-      "unresolved cells": "subcell_distance",
-      "subcell subdivisions": 4,
-      "subcell coupling": "prescribed",
-      "subcell transfer": "interpolation",
-      "points per direction": 3
+      "level set insertion": true
     }
   },
   "reinitialization": {
@@ -56,9 +53,9 @@
     },
     "elliptic": {
       "intersected cells only": true,
-      "penalty parameter": 10000,
+      "penalty parameter": 10000.0,
       "nlsolve": {
-        "max nonlinear iterations": 1000,
+        "max nonlinear iterations": 50,
         "residual tolerance": 1e-05,
         "field correction tolerance": 1e-05,
         "verbosity level": 0
