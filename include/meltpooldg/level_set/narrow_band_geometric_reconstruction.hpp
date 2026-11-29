@@ -6,7 +6,11 @@
 
 #include <deal.II/lac/la_parallel_vector.h>
 
+#include <deal.II/non_matching/immersed_surface_quadrature.h>
+
 #include <meltpooldg/level_set/narrow_band_data.hpp>
+
+#include <functional>
 
 namespace MeltPoolDG::LevelSet
 {
@@ -36,6 +40,21 @@ namespace MeltPoolDG::LevelSet
    *    place. Cells without points of $\Gamma^*$ get the $L^2$ projection, which is shifted, if it
    *    changes its sign in a cell, in which the distance has one sign at all quadrature points
    *    (undershoot next to an interface, which touches the cell).
+   *
+   * With NarrowBandReconstructionProjection::continuous, step 3 is replaced by a global
+   * projection onto the continuous polynomials (FE_Q) on all cells of the band, which is then
+   * interpolated into the discontinuous space:
+   * - the distance is sampled at the points of an iterated Gauss quadrature;
+   * - the target is a smooth transition between the signed and the opened distance, and the
+   *   penalty weight of each point of the zero level sets of the cut cells follows the same
+   *   transition (no switches between pinned and free points from one reconstruction to the
+   *   next);
+   * - the pieces of the interface of neighboring cells are pinned to one continuous field, i.e.,
+   *   small offsets between them are averaged instead of kept;
+   * - cells, in which the target has a single sign, must not change their sign, and the other
+   *   cells must have the sign of the target at the points with |t| > margin h; violations are
+   *   corrected iteratively by an additional penalty towards the target at the points of the cell
+   *   and, if this is not sufficient, by a shift of the polynomial of a cell with a single sign.
    *
    * The distances are computed by the closest-point search on the polynomials of the cells (see
    * NarrowBand::internal::search_closest_point()); the data of the cells containing the interface

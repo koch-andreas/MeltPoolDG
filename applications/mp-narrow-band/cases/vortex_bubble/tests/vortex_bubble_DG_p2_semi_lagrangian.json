@@ -30,7 +30,8 @@
   },
   "narrow band": {
     "type": "semi_lagrangian",
-    "reinitialization frequency": 2
+    "reinitialization frequency": 1,
+    "level set space": "continuous"
   },
   "reinitialization": {
     "type": "elliptic",

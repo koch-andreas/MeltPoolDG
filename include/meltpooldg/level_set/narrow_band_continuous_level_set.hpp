@@ -369,9 +369,14 @@ namespace MeltPoolDG::LevelSet
      * @param cell_signs Signs (+1, -1, 0: unknown) of the cells, which are not cut, indexed by
      * the active cell index (at least on the locally owned and ghost cells); required for the sign
      * constraints.
+     * @param is_continuous If true, the DG level set is continuous across the faces between the
+     * cut cells (semi-Lagrangian band): the continuous level set is its nodal interpolation
+     * (exact, no linear system), and the sign constraints and the interface shift are skipped.
      */
     void
-    compute(const VectorType &level_set_dg, const std::vector<int> *cell_signs = nullptr);
+    compute(const VectorType       &level_set_dg,
+            const std::vector<int> *cell_signs    = nullptr,
+            const bool              is_continuous = false);
 
     /**
      * @brief Continuous level-set field.
@@ -422,6 +427,13 @@ namespace MeltPoolDG::LevelSet
      */
     void
     project(const VectorType &level_set_dg);
+
+    /**
+     * @brief Nodal interpolation of a DG level set, which is continuous across the faces between
+     * the cut cells (average of the values of the adjacent cut cells at shared nodes).
+     */
+    void
+    interpolate(const VectorType &level_set_dg);
 
     /**
      * @brief Sign constraints: set up the regions, in which the continuous level set has to have

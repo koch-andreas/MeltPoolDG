@@ -322,9 +322,9 @@ namespace MeltPoolDG::LevelSet
       unsigned int type   = static_cast<unsigned int>(narrow_band_data.type);
       unsigned int degree = fe_degree;
       bool         points = static_cast<bool>(interface_points);
-      ar          &type;
-      ar          &degree;
-      ar          &points;
+      ar & type;
+      ar & degree;
+      ar & points;
       AssertThrow(type == static_cast<unsigned int>(narrow_band_data.type) and degree == fe_degree,
                   dealii::ExcMessage("The restart data was written with a different type of the "
                                      "narrow band or a different polynomial degree."));
@@ -336,20 +336,20 @@ namespace MeltPoolDG::LevelSet
       if constexpr (Archive::is_saving::value)
         update_restart_flags();
 
-      ar &neighbor_activation_times;
-      ar &time_reference;
-      ar &n_steps_since_reference;
-      ar &n_reference_updates;
-      ar &has_small_cut_cells_on_restart;
-      ar &has_cell_signs_on_restart;
-      ar &has_reference_on_restart;
+      ar & neighbor_activation_times;
+      ar & time_reference;
+      ar & n_steps_since_reference;
+      ar & n_reference_updates;
+      ar & has_small_cut_cells_on_restart;
+      ar & has_cell_signs_on_restart;
+      ar & has_reference_on_restart;
       // only stored with the displacement-based reinitialization (restart data written without it
       // remains readable)
       if (narrow_band_data.reinitialization_displacement > 0.)
-        ar &displacement_since_reinitialization;
+        ar & displacement_since_reinitialization;
       if (narrow_band_data.geometric_reconstruction.enable and
           narrow_band_data.geometric_reconstruction.displacement > 0.)
-        ar &displacement_since_reconstruction;
+        ar & displacement_since_reconstruction;
       if (interface_points)
         ar &*interface_points;
     }
@@ -389,18 +389,22 @@ namespace MeltPoolDG::LevelSet
                             const std::vector<number> &volume_fractions) const;
 
     /**
-     * @brief Elliptic reinitialization of the level-set field on the cut cells (S5).
-     *
-     * For NarrowBandReinitializationInterface::advected_points, the interface penalty term is
-     * evaluated at the advected interface points (if they are assigned to the cells).
+     * @brief Elliptic reinitialization of the level-set field on the cut cells (S5): for the
+     * semi-Lagrangian band, the continuous reinitialization with the interface points
+     * (reinitialize_continuous()), otherwise the DG reinitialization with the interface penalty at
+     * the zero level set of the level set before the reinitialization.
      */
     void
     reinitialize();
 
     /**
-     * @brief Reinitialization and subcell distance in the continuous level set space (see
+     * @brief Reinitialization of the semi-Lagrangian band in the continuous level set space (see
      * NarrowBandContinuousReinitialization): the level set of the cut cells is interpolated into
-     * the continuous space, reinitialized there and interpolated back.
+     * the continuous space; the cut cells around unresolved points receive the L2-projection of
+     * the signed distance to the points (subcell distance), and the other cut cells are
+     * reinitialized by the elliptic reinitialization with the interface penalty at the usable
+     * points (cells without usable points: zero level set), which keeps the subcell distance as
+     * prescribed values. The result is interpolated back.
      */
     void
     reinitialize_continuous();
@@ -588,6 +592,12 @@ namespace MeltPoolDG::LevelSet
     /// NarrowBandData::level_set_space).
     std::unique_ptr<NarrowBandContinuousReinitialization<dim, number>> continuous_reinitialization;
 
+    /// Trusted insertion of the interface points: whether the last reinitialization of the
+    /// continuous level set kept the level set before the reinitialization (elliptic, not
+    /// converged) and the cells blended by the last geometric reinitialization.
+    bool              last_reinitialization_failed = false;
+    std::vector<bool> untrusted_cells;
+
     /// Ghost-penalty extension.
     const NarrowBandGhostPenaltyExtension<dim, number> ghost_penalty_extension;
 
@@ -600,8 +610,8 @@ namespace MeltPoolDG::LevelSet
     /// Geometric reconstruction of the advected band (NarrowBandData::GeometricReconstruction).
     const NarrowBandGeometricReconstruction<dim, number> geometric_reconstruction;
 
-    /// Advected interface points for the interface penalty term of the reinitialization
-    /// (NarrowBandReinitializationInterface::advected_points).
+    /// Interface points of the semi-Lagrangian band (interface penalty term of the
+    /// reinitialization, subcell distance).
     std::unique_ptr<NarrowBandInterfacePoints<dim, number>> interface_points;
 
     /// Semi-Lagrangian band and advected band with the redistancing
@@ -653,6 +663,11 @@ namespace MeltPoolDG::LevelSet
     /// Sub-cycling with the characteristic map (NarrowBandData::level_set_update_characteristics):
     /// displacement of the nodes of the candidate cells of the reference since the reference.
     std::unique_ptr<NarrowBandCharacteristicMap<dim, number>> characteristic_map;
+
+    /// Exact pinning (NarrowBandData::ContinuousReinitialization::exact_pinning): set during the
+    /// reinitialization of an update of the reference, when the characteristic map describes the
+    /// evaluated level set (not for the initial condition).
+    bool exact_pinning_active = false;
 
     /// Restart: flags of the cell-wise data (see prepare_for_serialization() and serialize()):
     /// the flags of the cut cells without activated face neighbors, the signs of the cells and the

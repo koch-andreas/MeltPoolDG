@@ -224,6 +224,84 @@ namespace MeltPoolDG::LevelSet
                           "this length; zero: in every time step. In the other time steps, the "
                           "band is only advected.",
                           dealii::Patterns::Double(0.0));
+        prm.add_parameter("eikonal threshold",
+                          geometric_reconstruction.eikonal_threshold,
+                          "Perform the geometric reconstruction (in addition to the displacement "
+                          "criterion), once the L2 error of |grad phi| - 1 on the cut cells "
+                          "exceeds this threshold; zero: not used.",
+                          dealii::Patterns::Double(0.0));
+        prm.add_parameter(
+          "projection",
+          geometric_reconstruction.projection,
+          "Projection of the reconstructed distance onto the level-set space: cell-wise onto the "
+          "polynomials of each cell with the penalty on the zero level set of the cell (cellwise) "
+          "or globally onto the continuous polynomials (FE_Q) on the band with the penalty on the "
+          "zero level sets of all cut cells, followed by the interpolation into the "
+          "discontinuous space (continuous). The continuous projection couples the pieces of the "
+          "interface of neighboring cells, uses a smooth transition between the signed and the "
+          "opened distance and checks that no sign changes appear away from the interface.");
+        prm.add_parameter("subdivisions",
+                          geometric_reconstruction.subdivisions,
+                          "Number of subdivisions per direction of the iterated Gauss quadrature "
+                          "(p+1 points each), at which the distance is sampled (continuous "
+                          "projection only).",
+                          dealii::Patterns::Integer(1));
+        prm.add_parameter("transition lower",
+                          geometric_reconstruction.transition_lower,
+                          "Lower bound of the smooth transition between the signed and the "
+                          "opened distance relative to the radius of the opening (continuous "
+                          "projection only).",
+                          dealii::Patterns::Double(0.0));
+        prm.add_parameter("transition upper",
+                          geometric_reconstruction.transition_upper,
+                          "Upper bound of the smooth transition between the signed and the "
+                          "opened distance relative to the radius of the opening (continuous "
+                          "projection only).",
+                          dealii::Patterns::Double(0.0));
+        prm.add_parameter("sign margin",
+                          geometric_reconstruction.sign_margin,
+                          "Margin relative to the cell size of the sign check of the continuous "
+                          "projection: no sign changes in cells with a single sign of the "
+                          "target distance and at points, at which the target distance exceeds "
+                          "the margin.",
+                          dealii::Patterns::Double(0.0));
+        prm.add_parameter("pinning thickness lower",
+                          geometric_reconstruction.pinning_thickness_lower,
+                          "Continuous projection: local thickness (of the phase or the gap, "
+                          "relative to the cell size) at and below which a point of the discrete "
+                          "interface is not pinned.",
+                          dealii::Patterns::Double(0.0));
+        prm.add_parameter("pinning thickness upper",
+                          geometric_reconstruction.pinning_thickness_upper,
+                          "Continuous projection: local thickness (relative to the cell size) at "
+                          "and above which a point of the discrete interface is fully pinned; in "
+                          "between, the penalty weight decreases smoothly. The thickness is "
+                          "estimated by probes of the distance along the normal up to half of "
+                          "this thickness on both sides. Zero disables the thickness-dependent "
+                          "pinning.",
+                          dealii::Patterns::Double(0.0));
+        prm.add_parameter("consensus pinning",
+                          geometric_reconstruction.consensus_pinning,
+                          "Continuous projection: pin the interface at the points of the zero "
+                          "level set of a first projection without penalty, which are projected "
+                          "onto the discrete interface (closest point), instead of at the points "
+                          "of the zero level sets of all cut cells, which may disagree near faces "
+                          "and corners. The penalty weight follows the transition of the distance "
+                          "between the two.");
+        prm.add_parameter("max sign iterations",
+                          geometric_reconstruction.max_sign_iterations,
+                          "Maximum number of correction iterations of the sign check of the "
+                          "continuous projection.",
+                          dealii::Patterns::Integer(0));
+        prm.add_parameter("direct solver",
+                          geometric_reconstruction.direct_solver,
+                          "Solve the linear system of the continuous projection with a sparse "
+                          "direct solver (Trilinos Amesos) instead of CG with a Jacobi "
+                          "preconditioner (robust for large penalty factors, but not scalable).");
+        prm.add_parameter("solver tolerance",
+                          geometric_reconstruction.solver_tolerance,
+                          "Relative tolerance of the CG solver of the continuous projection.",
+                          dealii::Patterns::Double(0.0));
       }
       prm.leave_subsection();
 
@@ -359,12 +437,11 @@ namespace MeltPoolDG::LevelSet
         level_set_space,
         "Finite element space of the level set on the cut cells of the semi-Lagrangian band: "
         "discontinuous (FE_DGQ) or continuous (FE_Q of the same degree, continuous across the "
-        "faces between cut cells). For the continuous space, the reinitialization (fixed-point "
-        "iteration without face terms, direct solver) and the subcell distance (L2-projection on "
-        "the union of the unresolved cells with natural boundary conditions, or nodal "
-        "interpolation) are computed in the continuous space; the semi-Lagrangian step maps a "
-        "continuous level set to a continuous level set. The subcell coupling excluded is not "
-        "available for the continuous space.");
+        "faces between cut cells). The semi-Lagrangian band requires the continuous space: the "
+        "reinitialization (fixed-point iteration without face terms, direct solver) and the "
+        "subcell distance (L2-projection on the union of the unresolved cells with natural "
+        "boundary conditions) are computed in the continuous space; the semi-Lagrangian step "
+        "maps a continuous level set to a continuous level set.");
       prm.add_parameter(
         "closed interface correction",
         closed_interface_correction,
@@ -427,33 +504,18 @@ namespace MeltPoolDG::LevelSet
         "current time step. The interpolation error of D^n at y is proportional to the "
         "displacement of the time step, i.e., it does not accumulate with the number of time "
         "steps.");
-      prm.add_parameter(
-        "reinitialization interface",
-        reinitialization_interface,
-        "Interface, at which the reinitialization on the cut cells enforces phi = 0 weakly by the "
-        "interface penalty term: the zero level set of the level set before the "
-        "reinitialization (zero_level_set) or points of the interface (advected_points), which "
-        "are seeded on the initial zero level set (Gauss points of the surface quadrature) and "
-        "advected with the velocity (classical fourth-order Runge-Kutta method, weights and "
-        "normal vectors by Nanson's formula) independently of the interpolation of the level set "
-        "(front tracking). Points outside of the band or with |phi| > 0.2 h are removed, the "
-        "quadrature points of the zero level set of the level set at the end of the time step (or "
-        "of the advected level set phi, see 'point insertion'), whose distance to all points "
-        "exceeds h / n, are added, and in cells with more than 2 n^(dim-1) points, the "
-        "closest points are merged (n Gauss points per direction, default p + 1). Points with a "
-        "point of opposite orientation closer than 2 h (under-resolved interface) are not used. "
-        "The cut cells are determined from phi; in cut cells without usable points, the zero "
-        "level set of phi is used. The factors 0.2 and 2 and the number n are set in the "
-        "subsection 'advected points'.");
       prm.add_parameter("reinitialization frequency",
                         reinitialization_frequency,
                         "Reinitialize the level-set field on the cut cells every n-th time step. "
-                        "Set to 0 to disable the frequency-based reinitialization.");
+                        "Set to 0 to disable the frequency-based reinitialization. The "
+                        "semi-Lagrangian band is reinitialized at every update of the reference "
+                        "(only 1 is allowed).");
       prm.add_parameter("reinitialization eikonal threshold",
                         reinitialization_eikonal_threshold,
                         "Reinitialize the level-set field on the cut cells, if the eikonal error "
                         "sqrt(int (|grad phi| - 1)^2 dx / V) on the cut cells exceeds this value. "
-                        "Set to 0 to disable the error-based reinitialization.",
+                        "Set to 0 to disable the error-based reinitialization (not available for "
+                        "the semi-Lagrangian band).",
                         dealii::Patterns::Double(0.0));
       prm.add_parameter(
         "reinitialization displacement",
@@ -473,19 +535,27 @@ namespace MeltPoolDG::LevelSet
       prm.enter_subsection("advected points");
       {
         prm.add_parameter(
+          "enable",
+          advected_points.enable,
+          "Semi-Lagrangian band: use the persistent advected interface points. Without the points, "
+          "the penalty term of the reinitialization acts at the Gauss points of the zero level set "
+          "of the evaluated level set in all cut cells (no subcell distance, no insertion of "
+          "points, no topology rules); the other parameters of this subsection are ignored.");
+        prm.add_parameter(
           "unresolved distance",
           advected_points.unresolved_distance,
           "Distance relative to the cell size, below which advected interface points of opposite "
           "orientation are not used in the reinitialization (unresolved interface, e.g., both "
-          "sides of a thin filament); the treatment of the cells around them is set by "
-          "'unresolved cells'. Only used for reinitialization interface = advected_points.",
+          "sides of a thin filament); the level set of the cut cells closer than 'subcell buffer' "
+          "times the cell size to them is given by the L2-projection of the signed distance to "
+          "the points (subcell distance), which the reinitialization keeps as prescribed values.",
           dealii::Patterns::Double(0.0));
         prm.add_parameter(
           "support tolerance",
           advected_points.support_tolerance,
           "Advected interface points, at which the magnitude of the advected level set exceeds "
           "this value times the cell size, are removed (parts of the interface, which the level "
-          "set has lost). Only used for reinitialization interface = advected_points.",
+          "set has lost).",
           dealii::Patterns::Double(0.0));
         prm.add_parameter(
           "merge distance",
@@ -516,8 +586,7 @@ namespace MeltPoolDG::LevelSet
           "points move forward in time and cannot represent the disappearance of colliding parts "
           "of the interface, while the advected level set (backward characteristics) already "
           "contains the merged or broken-up interface. Wider gaps, thicker parts of the phase and "
-          "thin filaments in shear or rotating flows are kept. Zero disables both rules. Only "
-          "used for reinitialization interface = advected_points.",
+          "thin filaments in shear or rotating flows are kept. Zero disables both rules.",
           dealii::Patterns::Double(0.0));
         prm.add_parameter(
           "points per direction",
@@ -525,59 +594,19 @@ namespace MeltPoolDG::LevelSet
           "Number n of Gauss points per direction of the surface quadrature, at which the advected "
           "interface points are seeded on the initial zero level set and inserted into gaps of the "
           "point set (0: n = p + 1, i.e., p + 1 points per cut cell in 2D and (p + 1)^2 in 3D). It "
-          "also sets the minimum distance h / n of an inserted point to all points and the maximum "
-          "number 2 n^(dim-1) of points per cell, above which the closest points are merged. More "
+          "also sets the minimum distance h / n of an inserted point to all points and the minimum "
+          "spacing h / (3 n) of points with the same orientation (the newer point is removed). More "
           "points cover small pieces of the interface in the cut cells (fewer cut cells, whose "
           "penalty term falls back to the zero level set of the advected level set), pin the zero "
           "level set more tightly between the points and shorten the patches of the subcell "
-          "distance, at a cost proportional to n^(dim-1). Only used for reinitialization interface "
-          "= advected_points.");
-        prm.add_parameter(
-          "point insertion",
-          advected_points.point_insertion,
-          "Level set, from whose zero level set new advected interface points are inserted into "
-          "the gaps of the point set (Gauss points farther than h / n from all points): the "
-          "advected level set before the reinitialization (advected_level_set) or the level set at "
-          "the end of the time step, i.e., after the reinitialization, the subcell distance and "
-          "the closed-interface correction (final_level_set). In the latter case, the new points "
-          "lie on the corrected interface, and the reinitialization of the time step uses the zero "
-          "level set of the advected level set in the cut cells without usable points. Only used "
-          "for reinitialization interface = advected_points.");
-        prm.add_parameter(
-          "conservative insertion",
-          advected_points.conservative_insertion,
-          "If false, a new advected interface point is added with the weight of its quadrature "
-          "point. Since the weights of the existing points grow with the stretching of the "
-          "interface (Nanson's formula), they already contain the area of the gap, in which the "
-          "new point is inserted, and this area is counted twice. If true, the weights of all "
-          "points of a cell with new points are scaled by W / (W + W*) with the sums W and W* of "
-          "the weights of the existing and the new points of the cell, i.e., the sum of the "
-          "weights of the cell is conserved; in cells without existing points (e.g., cells "
-          "emptied by the merge or break-up rules), the new points keep their weights. The sum of "
-          "the weights then approximates the area of the interface. The weights enter the penalty "
-          "term of the reinitialization and the size of the patches of the subcell distance. Only "
-          "used for reinitialization interface = advected_points.");
-        prm.add_parameter(
-          "unresolved cells",
-          advected_points.unresolved_cells,
-          "Treatment of the cut cells, which contain unresolved points or are closer than "
-          "'subcell buffer' times the cell size to an unresolved point. zero_level_set: the "
-          "reinitialization uses the zero level set of the advected level set in the cut cells "
-          "without usable points (and only the usable points in the other cut cells). "
-          "subcell_distance: the level set of these cells is given by the L2-projection of the "
-          "signed distance to the advected points (all points, "
-          "evaluated at the points of an iterated Gauss quadrature with 'subcell subdivisions' "
-          "subdivisions per direction; each point represents a flat patch of its weight with its "
-          "normal vector), i.e., the reinitialization of these cells is replaced by an exact "
-          "redistancing at the subcell scale, whose result is projected onto the polynomials of "
-          "the cells. Beyond the edges of the patches (e.g., the open end of a chain of points), "
-          "the signed distance takes the sign of the advected level set, and a cell keeps the "
-          "reinitialized level set, if the signed distance has a different sign than the "
-          "advected level set at a quadrature point farther than a quarter of the cell size from "
-          "the points (the points do not create new parts of the interface); the coupling to the "
-          "reinitialization of the other cut cells is set by 'subcell coupling' and the nodal "
-          "interpolation instead of the projection by 'subcell transfer'. Only used for "
-          "reinitialization interface = advected_points.");
+          "distance, at a cost proportional to n^(dim-1).");
+        prm.add_parameter("patch radius",
+                          advected_points.patch_radius,
+                          "Radius of the patches of the subcell distance relative to h / n (n: "
+                          "points per direction). The usable points of a cut cell share the "
+                          "measure of the zero level set of the advected level set in the cell "
+                          "equally (weights of the penalty term of the reinitialization).",
+                          dealii::Patterns::Double(0.0));
         prm.add_parameter("subcell buffer",
                           advected_points.subcell_buffer,
                           "Distance relative to the cell size, within which the cut cells around "
@@ -589,66 +618,105 @@ namespace MeltPoolDG::LevelSet
                           "of the L2-projection of the subcell distance and of the sign check.",
                           dealii::Patterns::Integer(1));
         prm.add_parameter(
-          "subcell coupling",
-          advected_points.subcell_coupling,
-          "Coupling of the cells of the subcell distance to the reinitialization of the other cut "
-          "cells. overwrite: the projection replaces the reinitialized level set in these cells "
-          "after the reinitialization (the reinitialization is solved on all cut cells, and the "
-          "level set may jump at the faces between projected and reinitialized cells). "
-          "prescribed: the projection is computed before the reinitialization, which keeps it as "
-          "prescribed values in these cells, i.e., only the other cut cells are reinitialized, "
-          "and they are coupled to the projected cells by the SIPG face terms (weak Dirichlet "
-          "data). excluded: as prescribed, but without the face terms between projected and "
-          "reinitialized cells (natural boundary condition of the reinitialized cells at these "
-          "faces). With prescribed and excluded, the reinitialization does not contain the "
-          "conflicting terms of the unresolved cells and needs considerably fewer fixed-point "
-          "iterations; with prescribed, errors of the projection (e.g., remnants at the tips of "
-          "filaments) can spread into the adjacent cells.");
+          "trusted insertion",
+          advected_points.trusted_insertion,
+          "Insert new points into the gaps of the point set only from the trustworthy parts of the "
+          "zero level set: not in the cut cells closer than 'subcell buffer' h to an unresolved "
+          "point (level set of the subcell distance), not in the cells blended by the geometric "
+          "reinitialization and their vertex neighbors, not in the cut cells without usable points "
+          "(zero level set without the support of points), not at all after a failed elliptic "
+          "reinitialization (level set before the reinitialization), and no point, which would be "
+          "unresolved itself (a point of opposite orientation closer than 'unresolved distance' "
+          "h). The gaps there are filled in a later update (by the gap interpolation or from the "
+          "level set).");
         prm.add_parameter(
-          "subcell transfer",
-          advected_points.subcell_transfer,
-          "Representation of the signed distance to the advected points in the finite element "
-          "space of the unresolved cells. projection: L2-projection of the signed distance "
-          "evaluated at the points of the iterated Gauss quadrature with 'subcell subdivisions' "
-          "subdivisions per direction, which resolves the kink of the distance on the medial axis "
-          "of a thin filament inside the cells (best approximation by the polynomials of the "
-          "cells). interpolation: nodal interpolation, i.e., the signed distance is only evaluated "
-          "at the nodes of the cells (no linear system; the quadrature points are still used for "
-          "the sign check). The interpolation samples the kink of the distance only at the nodes, "
-          "which places the zeros of thin filaments less accurately and loses thin filaments "
-          "already at larger widths than the projection, depending on their position relative "
-          "to the nodes. Only available for the continuous level set space.");
+          "gap interpolation distance",
+          advected_points.gap_interpolation_distance,
+          "Gap filling by interpolation (2D): gaps between two neighboring points along the "
+          "interface (mutual nearest points of the same orientation, see 'gap interpolation max "
+          "angle', within 60 degrees of the tangent), which are closer than this value times the cell size, are filled by the "
+          "cubic Hermite interpolation between the points (positions and normal vectors) instead "
+          "of the zero level set; an interpolated point is only inserted, if it is supported by "
+          "the level set (|phi| <= 'support tolerance' h, phi increasing along the normal vector). "
+          "The remaining gaps (e.g., at the ends of chains of points) are filled from the zero "
+          "level set (see 'trusted insertion'). Zero: no interpolation.",
+          dealii::Patterns::Double(0.0));
         prm.add_parameter(
-          "subcell orientation filter",
-          advected_points.subcell_orientation_filter,
-          "If true, the subcell distance of a cell, whose points all have the same orientation "
-          "(pairwise n_i . n_j > 0), is only computed to the points of this orientation, i.e., to "
-          "the branch of the interface in this cell, and not to a close branch of opposite "
-          "orientation in a neighbor cell (e.g., the other side of a narrow gap or of a thin "
-          "filament, whose sides lie in different cells). The kink of the distance on the medial "
-          "axis then lies on the face between the cells (jump of the level set) instead of inside "
-          "a cell, where the polynomials cannot represent it. Cells with points of both "
-          "orientations (e.g., a thin filament inside the cell) or without points use all points. "
-          "Only recommended for interfaces at rest (e.g., close particles): for advected "
-          "interfaces, the semi-Lagrangian step evaluates the polynomials of the cells anywhere in "
-          "the cells, where the distance to one branch overestimates the magnitude of the level "
-          "set between the branches, so that thin filaments and gaps widen.");
+          "gap interpolation max angle",
+          advected_points.gap_interpolation_max_angle,
+          "Maximum angle (in degrees, between 0 and 90) between the normal vectors of the two "
+          "neighboring points of a gap filled by interpolation (see 'gap interpolation "
+          "distance'); gaps in more strongly curved parts are filled from the zero level set.",
+          dealii::Patterns::Double(0.0, 90.0));
+      }
+      prm.leave_subsection();
+
+      prm.enter_subsection("continuous reinitialization");
+      {
         prm.add_parameter(
-          "subcell pinning penalty",
-          advected_points.subcell_pinning_penalty,
-          "Dimensionless penalty parameter c of the pinned subcell projection (zero: plain "
-          "L2-projection). In a projected cell, whose points all have the same orientation (one "
-          "branch of the interface in the cell), the projection minimizes the L2-error to the "
-          "signed distance to all points plus c h sum_k w_k phi(x_k)^2 over the points x_k of the "
-          "cell with the weights w_k. The penalty keeps the zero level set of the cell on its "
-          "points, while the distance to a close branch of opposite orientation in a neighbor cell "
-          "(e.g., the other side of a narrow gap) still determines the level set away from the "
-          "points: the kink of the distance on the medial axis only perturbs the level set away "
-          "from the interface. Cells with points of both orientations are not pinned (the "
-          "polynomials may not vanish at the points of both branches). Recommended for interfaces "
-          "at rest or weakly deformed interfaces (e.g., close particles): for strongly stretched "
-          "thin filaments, the penalty also keeps fragments of filaments, which the L2-projection "
-          "would remove, so that small droplets and wiggles remain.");
+          "method",
+          continuous_reinitialization.method,
+          "Reinitialization of the continuous level set of the semi-Lagrangian band at each "
+          "update of the reference (only with the continuous level set space). elliptic: "
+          "fixed-point iteration of the elliptic "
+          "reinitialization (parameters of the subsection reinitialization/elliptic) with the "
+          "interface penalty at the points; the subcell distance in the unresolved cells is "
+          "prescribed; if the iteration does not converge, the level set before the "
+          "reinitialization is kept. geometric: one L2-projection of the signed distance onto the "
+          "continuous space of the cut cells with the interface penalty at the points (no "
+          "iteration): the distance is the distance to the zero level set of the evaluated level "
+          "set (closest-point search on the polynomials of the cut cells) with the sign of the "
+          "evaluated level set, in the unresolved cells the subcell distance to the points; nodes "
+          "of cells, in which the projection changes the sign of the evaluated level set away from "
+          "the interface, are blended towards the evaluated level set.");
+        prm.add_parameter(
+          "penalty",
+          continuous_reinitialization.penalty,
+          "Geometric reinitialization: dimensionless penalty gamma of the "
+          "interface term gamma h sum_q w_q phi(x_q)^2 at the points (h: cell size, "
+          "w_q: weights of the points in real space) relative to the L2 term.",
+          dealii::Patterns::Double(0.0));
+        prm.add_parameter("sign margin",
+                          continuous_reinitialization.sign_margin,
+                          "Geometric reinitialization: the sign of the projected level set is "
+                          "checked against the evaluated level set at the Gauss-Lobatto points "
+                          "(p + 3 per direction) of each cut cell, at which the magnitude of the "
+                          "evaluated level set exceeds this value times the cell size.",
+                          dealii::Patterns::Double(0.0));
+        prm.add_parameter("exact pinning",
+                          continuous_reinitialization.exact_pinning,
+                          "Geometric reinitialization with sub-cycling by the characteristic map: "
+                          "the Gauss points of the zero level set of the evaluated level set, which"
+                          " are used as points of the penalty term (cut cells without usable "
+                          "advected points), are moved along the normal vector onto the zero level "
+                          "set of the exact composition phi_r(x - D_h(x)) of the reference level "
+                          "set and the characteristic map (Newton's method with the gradient of "
+                          "phi_r at the foot point). This removes the interpolation error of the "
+                          "evaluated level set at the interface. Points, whose foot point leaves "
+                          "the cut cells of the reference or which would move by more than 'exact "
+                          "pinning max shift' times the cell size, keep their position.");
+        prm.add_parameter("exact pinning target",
+                          continuous_reinitialization.exact_pinning_target,
+                          "Exact pinning: shift the target distance of the projection by the "
+                          "pinning shift of the closest point on the zero level set of the "
+                          "evaluated level set, such that the target is consistent with the "
+                          "corrected points of the penalty term.");
+        prm.add_parameter("exact pinning cell average",
+                          continuous_reinitialization.exact_pinning_cell_average,
+                          "Exact pinning: apply only the mean shift of the points of the penalty "
+                          "term of each cell (along the normal vector of each point), i.e., only "
+                          "the smooth part of the interpolation error is corrected.");
+        prm.add_parameter("exact pinning min measure",
+                          continuous_reinitialization.exact_pinning_min_measure,
+                          "Exact pinning: no correction in the cut cells, in which the measure of "
+                          "the zero level set of the evaluated level set in the unit cell is "
+                          "below this value (cells grazed by the interface).",
+                          dealii::Patterns::Double(0.0));
+        prm.add_parameter("exact pinning max shift",
+                          continuous_reinitialization.exact_pinning_max_shift,
+                          "Exact pinning: maximum shift of a point of the penalty term relative "
+                          "to the cell size; larger shifts are rejected.",
+                          dealii::Patterns::Double(0.0));
       }
       prm.leave_subsection();
 
@@ -690,8 +758,9 @@ namespace MeltPoolDG::LevelSet
           "this cell and at least the magnitude c h (c: 'sign constraint offset'; the interior "
           "nodal values are raised further, if the sign still changes between the nodes), and the "
           "projection is repeated (at most five times). The numbers of constrained nodal values "
-          "and of projections are printed for verbosity level 1. Requires narrow band/type = "
-          "semi_lagrangian.");
+          "and of projections are printed for verbosity level 1. Requires the tracked signs of the "
+          "cells: narrow band/type = semi_lagrangian or advected_layers with "
+          "extension/redistancing = signed_distance or scaled_signed_distance.");
         prm.add_parameter(
           "sign constraint offset",
           continuous_level_set.sign_constraint_offset,
@@ -749,6 +818,15 @@ namespace MeltPoolDG::LevelSet
     AssertThrow(not geometric_reconstruction.enable or type == NarrowBandType::advected_layers,
                 dealii::ExcMessage("The geometric reconstruction requires the advected band "
                                    "(narrow band/type = advected_layers)."));
+    AssertThrow(geometric_reconstruction.pinning_thickness_upper == 0. or
+                  geometric_reconstruction.pinning_thickness_lower <=
+                    geometric_reconstruction.pinning_thickness_upper,
+                dealii::ExcMessage("The lower pinning thickness of the geometric reconstruction "
+                                   "must not exceed the upper one."));
+    AssertThrow(geometric_reconstruction.transition_lower <=
+                  geometric_reconstruction.transition_upper,
+                dealii::ExcMessage("The lower bound of the transition of the geometric "
+                                   "reconstruction must not exceed the upper bound."));
 
     AssertThrow(thin_feature_removal.thickness == 0. or type != NarrowBandType::semi_lagrangian,
                 dealii::ExcMessage("The thin feature removal requires the DG advection of the "
@@ -779,24 +857,18 @@ namespace MeltPoolDG::LevelSet
                 dealii::ExcMessage("The sub-cycling of the level-set update requires the "
                                    "semi-Lagrangian narrow band."));
 
-    if (level_set_space == NarrowBandLevelSetSpace::continuous)
-      {
-        AssertThrow(type == NarrowBandType::semi_lagrangian,
-                    dealii::ExcMessage("The continuous level set space requires the "
-                                       "semi-Lagrangian narrow band."));
-        AssertThrow(advected_points.subcell_coupling != NarrowBandSubcellCoupling::excluded,
-                    dealii::ExcMessage("The subcell coupling excluded is not available for the "
-                                       "continuous level set space."));
-        AssertThrow(not advected_points.subcell_orientation_filter and
-                      advected_points.subcell_pinning_penalty == 0.,
-                    dealii::ExcMessage("The orientation filter and the pinning penalty of the "
-                                       "subcell distance are not available for the continuous "
-                                       "level set space."));
-      }
-    else
-      AssertThrow(advected_points.subcell_transfer == NarrowBandSubcellTransfer::projection,
-                  dealii::ExcMessage("The subcell transfer interpolation is only available for "
-                                     "the continuous level set space."));
+    // semi-Lagrangian band: one reinitialization, i.e., the elliptic reinitialization in the
+    // continuous level set space with the penalty at the interface points and the subcell
+    // distance in the unresolved cells, at every update of the reference
+    AssertThrow((level_set_space == NarrowBandLevelSetSpace::continuous) ==
+                  (type == NarrowBandType::semi_lagrangian),
+                dealii::ExcMessage("The semi-Lagrangian narrow band requires the continuous "
+                                   "level set space, which is only available for this band."));
+    AssertThrow(type != NarrowBandType::semi_lagrangian or
+                  (reinitialization_frequency == 1 and reinitialization_eikonal_threshold == 0.),
+                dealii::ExcMessage("The semi-Lagrangian narrow band is reinitialized at every "
+                                   "update of the reference (reinitialization frequency = 1, "
+                                   "reinitialization eikonal threshold = 0)."));
 
     if (type == NarrowBandType::extension and
         extension.type == NarrowBandExtensionType::ghost_penalty)
@@ -841,11 +913,16 @@ namespace MeltPoolDG::LevelSet
                 dealii::ExcMessage("The continuous level set of the narrow band is only "
                                    "implemented matrix-free. Set 'do matrix free' to true."));
     AssertThrow(not continuous_level_set.enable or not continuous_level_set.sign_constraints or
-                  type == NarrowBandType::semi_lagrangian,
+                  type == NarrowBandType::semi_lagrangian or
+                  (type == NarrowBandType::advected_layers and
+                   extension.redistancing != NarrowBandRedistancing::taylor_expansion),
                 dealii::ExcMessage("The sign constraints of the continuous level set require the "
-                                   "signs of the cells, which are not cut, i.e., the "
+                                   "tracked signs of the cells, which are not cut, i.e., the "
                                    "semi-Lagrangian narrow band (narrow band/type = "
-                                   "semi_lagrangian)."));
+                                   "semi_lagrangian) or the advected band with the tracked "
+                                   "signs (narrow band/type = advected_layers, "
+                                   "extension/redistancing = signed_distance or "
+                                   "scaled_signed_distance)."));
     AssertThrow(not continuous_level_set.sign_constraints or
                   continuous_level_set.sign_constraint_offset > 0.,
                 dealii::ExcMessage("The sign constraint offset must be positive."));

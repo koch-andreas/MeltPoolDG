@@ -63,7 +63,7 @@ namespace MeltPoolDG::LevelSet
      */
     struct Statistics
     {
-      /// Number of nodes.
+      /// Number of evaluated nodes (a node shared by several candidate cells is evaluated once).
       unsigned int n_nodes = 0;
 
       /// Number of nodes, whose foot point is located outside of the cut cells.
@@ -140,6 +140,10 @@ namespace MeltPoolDG::LevelSet
            const FootPointFunction       &foot_point) const;
 
   private:
+    /// Search radius relative to the maximum cell size of the band, around the locally owned
+    /// candidate cells, within which the cut cells of the other processes are received.
+    static constexpr double search_radius_factor = 4.;
+
     /// Output stream.
     const dealii::ConditionalOStream pcout;
   };

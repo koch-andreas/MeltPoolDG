@@ -33,13 +33,8 @@
     "reinitialization frequency": 1,
     "level set space": "continuous",
     "reinitialization faces": "interface_faces",
-    "reinitialization interface": "advected_points",
     "level set update cfl": 0.5,
-    "level set update characteristics": "map",
-    "advected points": {
-      "unresolved cells": "subcell_distance",
-      "subcell coupling": "prescribed"
-    }
+    "level set update characteristics": "map"
   },
   "reinitialization": {
     "type": "elliptic",

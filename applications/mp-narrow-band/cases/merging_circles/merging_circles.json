@@ -39,11 +39,8 @@
     "level set space": "continuous",
     "closed interface correction": true,
     "reinitialization faces": "interface_faces",
-    "reinitialization interface": "advected_points",
     "advected points": {
-      "unresolved cells": "subcell_distance",
       "subcell subdivisions": 4,
-      "subcell coupling": "prescribed",
       "points per direction": 3,
       "merge distance": 0.05
     }

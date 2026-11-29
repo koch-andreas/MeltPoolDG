@@ -3,6 +3,7 @@
 #include <deal.II/base/exceptions.h>
 
 #include <algorithm>
+#include <ranges>
 #include <sstream>
 
 namespace MeltPoolDG

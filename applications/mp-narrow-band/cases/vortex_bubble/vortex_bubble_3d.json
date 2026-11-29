@@ -33,12 +33,7 @@
   },
   "narrow band": {
     "type": "semi_lagrangian",
-    "reinitialization frequency": 2,
-    "reinitialization interface": "advected_points",
-    "advected points": {
-      "unresolved cells": "subcell_distance",
-      "subcell coupling": "excluded"
-    },
+    "reinitialization frequency": 1,
     "continuous level set": {
       "enable": false,
       "sign constraints": true,
@@ -47,7 +42,8 @@
         "abs tolerance": 1e-13,
         "max iterations": 5000
       }
-    }
+    },
+    "level set space": "continuous"
   },
   "reinitialization": {
     "type": "elliptic",

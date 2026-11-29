@@ -34,11 +34,6 @@
     "type": "semi_lagrangian",
     "level set space": "continuous",
     "reinitialization frequency": 1,
-    "reinitialization interface": "advected_points",
-    "advected points": {
-      "unresolved cells": "subcell_distance",
-      "subcell coupling": "prescribed"
-    },
     "continuous level set": {
       "enable": true
     }
