@@ -36,7 +36,6 @@
     },
     "geometric reconstruction": {
       "enable": true,
-      "thickness": 0.8,
       "displacement": 0.05
     },
     "advection": {

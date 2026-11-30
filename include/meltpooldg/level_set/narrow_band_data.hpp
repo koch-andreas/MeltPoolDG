@@ -404,21 +404,16 @@ namespace MeltPoolDG::LevelSet
      * Geometric reconstruction of the advected band (type advected_layers), which replaces the
      * elliptic reinitialization, the removal of thin features, the clipped cells and the
      * redistancing of the layers: signed distance to the discrete interface (zero level sets of
-     * the cells and faces, at which the traces of the two cells have opposite signs),
-     * morphological opening of both phases with the radius thickness * h / 2 (features thinner
-     * than thickness * h disappear; smaller changes than a quarter of the thickness, e.g., rounded
-     * corners, are ignored), and cell-wise projection onto the polynomials, which keeps the
-     * remaining interface by a penalty term (see NarrowBandGeometricReconstruction).
+     * the cell polynomials) and cell-wise projection onto the polynomials, which keeps the
+     * interface by a penalty term (see NarrowBandGeometricReconstruction). No features are
+     * removed.
      */
     struct GeometricReconstruction
     {
       /// Enable the geometric reconstruction.
       bool enable = false;
 
-      /// Thickness relative to the cell size, below which a feature is removed by the opening.
-      number thickness = 0.8;
-
-      /// Penalty gamma of the interface term gamma h ||phi||^2 on the remaining interface.
+      /// Penalty gamma of the interface term gamma h ||phi||^2 on the zero level set of the cell.
       number penalty = 100.;
 
       /// Displacement (sum of max |u| dt), after which the reconstruction is performed; zero:

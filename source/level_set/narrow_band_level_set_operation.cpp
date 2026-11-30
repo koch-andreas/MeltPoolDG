@@ -668,11 +668,10 @@ namespace MeltPoolDG::LevelSet
     if (interface_points)
       interface_points->advect(*velocity_function, time, time_step);
 
-    // geometric reconstruction of the advected band: signed distance to the discrete interface,
-    // morphological opening of both phases (removal of features thinner than thickness * h) and
-    // cell-wise projection, which keeps the remaining interface (instead of the thin feature
-    // removal, the clipped cells, the reinitialization and the redistancing of the layers); in
-    // every time step or once the interface has travelled the given distance
+    // geometric reconstruction of the advected band: signed distance to the discrete interface and
+    // cell-wise projection, which keeps the interface (instead of the thin feature removal, the
+    // clipped cells, the reinitialization and the redistancing of the layers); in every time step
+    // or once the interface has travelled the given distance
     if (reconstruction_data.enable)
       {
         if (reconstruction_data.displacement <= 0. or

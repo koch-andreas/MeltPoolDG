@@ -7,16 +7,16 @@
 | area (phi>0): 7.4126186663e-02                                                     vortex_bubble |
 | interface length: 1.2914e+00  circularity: 7.4738e-01                              vortex_bubble |
 | t = 8.0000e-01: 70 cut cells, 198 neighbor cells                                   vortex_bubble |
-| area (phi>0): 7.0959608291e-02                                                     vortex_bubble |
-| interface length: 1.7787e+00  circularity: 5.3088e-01                              vortex_bubble |
+| area (phi>0): 7.0797394365e-02                                                     vortex_bubble |
+| interface length: 1.7810e+00  circularity: 5.2961e-01                              vortex_bubble |
 | t = 1.2000e+00: 69 cut cells, 198 neighbor cells                                   vortex_bubble |
-| area (phi>0): 7.0686781234e-02                                                     vortex_bubble |
-| interface length: 1.7591e+00  circularity: 5.3577e-01                              vortex_bubble |
-| t = 1.6000e+00: 48 cut cells, 170 neighbor cells                                   vortex_bubble |
-| area (phi>0): 6.9794286687e-02                                                     vortex_bubble |
-| interface length: 1.2746e+00  circularity: 7.3476e-01                              vortex_bubble |
+| area (phi>0): 6.9512930210e-02                                                     vortex_bubble |
+| interface length: 1.7847e+00  circularity: 5.2369e-01                              vortex_bubble |
+| t = 1.6000e+00: 50 cut cells, 174 neighbor cells                                   vortex_bubble |
+| area (phi>0): 6.9568073485e-02                                                     vortex_bubble |
+| interface length: 1.2882e+00  circularity: 7.2580e-01                              vortex_bubble |
 | t = 2.0000e+00: 36 cut cells, 144 neighbor cells                                   vortex_bubble |
-| area (phi>0): 6.9585950657e-02                                                     vortex_bubble |
-| interface length: 9.4106e-01  circularity: 9.9368e-01                              vortex_bubble |
-| rel. L2 error signed distance: 1.6319e-01  L2 error |grad phi|-1: 1.1660e-02       vortex_bubble |
-| interface error L2: 2.1609e-03  max: 6.9244e-03  rel. error measure: -1.5046e-03   vortex_bubble |
+| area (phi>0): 7.0667004538e-02                                                     vortex_bubble |
+| interface length: 9.4416e-01  circularity: 9.9808e-01                              vortex_bubble |
+| rel. L2 error signed distance: 1.2436e-01  L2 error |grad phi|-1: 8.2208e-03       vortex_bubble |
+| interface error L2: 1.5476e-03  max: 5.3946e-03  rel. error measure: 1.7858e-03    vortex_bubble |

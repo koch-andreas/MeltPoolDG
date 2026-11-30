@@ -20,6 +20,7 @@
 #include <meltpooldg/utilities/journal.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <iterator>
 #include <limits>
@@ -34,10 +35,9 @@ namespace MeltPoolDG::LevelSet
   namespace
   {
     /**
-     * Discrete interface of a discontinuous level set: the zero level sets of the cells (polynomial
-     * and quadrature points of the interface of each cell) and isolated points of the faces, at
-     * which the traces of the two adjacent cells have opposite signs. The data of the locally
-     * owned cells is collected, gathered from all processes and stored in an R-tree of the
+     * Discrete interface of a discontinuous level set: the union of the zero level sets of the
+     * cells (polynomial and quadrature points of the interface of each cell). The data of the
+     * locally owned cells is collected, gathered from all processes and stored in an R-tree of the
      * points.
      */
     template <int dim, typename number>
@@ -74,31 +74,18 @@ namespace MeltPoolDG::LevelSet
       }
 
       /**
-       * Add an isolated point of the interface (point of a face with a sign jump).
-       */
-      void
-      add_point(const dealii::Point<dim> &point)
-      {
-        for (unsigned int d = 0; d < dim; ++d)
-          local_point_data.push_back(point[d]);
-      }
-
-      /**
        * Gather the data of all processes and build the R-tree. Returns the global number of cells
-       * and isolated points.
+       * with a zero level set.
        */
-      std::pair<unsigned int, unsigned int>
+      unsigned int
       gather(const MPI_Comm mpi_comm)
       {
         std::vector<double> local_data;
-        local_data.reserve(local_cell_data.size() + local_point_data.size() + 2);
+        local_data.reserve(local_cell_data.size() + 1);
         local_data.push_back(n_local_cells);
         local_data.insert(local_data.end(), local_cell_data.begin(), local_cell_data.end());
-        local_data.push_back(local_point_data.size() / dim);
-        local_data.insert(local_data.end(), local_point_data.begin(), local_point_data.end());
 
         std::vector<std::pair<dealii::Point<dim>, unsigned int>> entries;
-        std::vector<dealii::Point<dim>>                          isolated_points;
 
         for (const auto &data_of_process : dealii::Utilities::MPI::all_gather(mpi_comm, local_data))
           {
@@ -148,26 +135,13 @@ namespace MeltPoolDG::LevelSet
 
                 cells.emplace_back(std::move(cell));
               }
-
-            const unsigned int n_points = static_cast<unsigned int>(data_of_process[k++]);
-            for (unsigned int q = 0; q < n_points; ++q)
-              {
-                dealii::Point<dim> point;
-                for (unsigned int d = 0; d < dim; ++d)
-                  point[d] = data_of_process[k++];
-                isolated_points.push_back(point);
-              }
           }
-
-        // isolated points: indices after the cells
-        for (const auto &point : isolated_points)
-          entries.emplace_back(point, cells.size() + n_isolated_points++);
 
         n_entries = entries.size();
         if (not entries.empty())
           tree = dealii::pack_rtree(entries);
 
-        return {cells.size(), n_isolated_points};
+        return cells.size();
       }
 
       bool
@@ -179,7 +153,7 @@ namespace MeltPoolDG::LevelSet
       /**
        * Distance of @p x to the discrete interface: minimum of the distances to the zero level
        * sets of the cells of the nearest points of the interface (closest-point search on the
-       * polynomials) and to the nearest isolated points. Infinite, if the interface is empty.
+       * polynomials). Infinite, if the interface is empty.
        */
       number
       distance(const TensorProductBasis<dim> &basis, const dealii::Point<dim> &x) const
@@ -197,10 +171,9 @@ namespace MeltPoolDG::LevelSet
           {
             // every point of the interface is an upper bound of the distance
             min_distance = std::min<number>(min_distance, x.distance(point));
-            if (index < cells.size())
-              candidates.emplace_back(x.distance(bounding_spheres[index].first) -
-                                        bounding_spheres[index].second,
-                                      index);
+            candidates.emplace_back(x.distance(bounding_spheres[index].first) -
+                                      bounding_spheres[index].second,
+                                    index);
           }
         std::sort(candidates.begin(), candidates.end());
         candidates.erase(std::unique(candidates.begin(), candidates.end()), candidates.end());
@@ -233,13 +206,11 @@ namespace MeltPoolDG::LevelSet
 
       unsigned int        n_local_cells = 0;
       std::vector<double> local_cell_data;
-      std::vector<double> local_point_data;
 
       std::vector<CutCellData<dim, number>> cells;
       /// center and radius of the bounding sphere of each cell
       std::vector<std::pair<dealii::Point<dim>, number>> bounding_spheres;
-      unsigned int                                       n_isolated_points = 0;
-      std::size_t                                        n_entries         = 0;
+      std::size_t                                        n_entries = 0;
 
       dealii::RTree<std::pair<dealii::Point<dim>, unsigned int>> tree;
 
@@ -250,8 +221,9 @@ namespace MeltPoolDG::LevelSet
 
     /**
      * Data of a locally owned cell of the band: affine map, size, evaluation points (quadrature
-     * points of the projection, followed by the quadrature points of the discrete interface of
-     * the level set before the reconstruction) and the reconstructed distance at these points.
+     * points of the projection, followed by the quadrature points of the zero level set of the
+     * cell before the reconstruction), the weights of the latter (physical length) and the
+     * reconstructed signed distance at the quadrature points of the projection.
      */
     template <int dim, typename number>
     struct LocalCell
@@ -262,42 +234,7 @@ namespace MeltPoolDG::LevelSet
       std::vector<dealii::Point<dim>>                        unit_points;
       std::vector<number>                                    surface_JxW;
       std::vector<number>                                    distance;
-      std::vector<number>                                    signed_distance;
     };
-
-    /**
-     * Unit points on the faces of the reference cell for the detection of sign jumps between
-     * the traces of two cells: tensor product of n Gauss points in each direction of the face.
-     */
-    template <int dim>
-    std::vector<std::vector<dealii::Point<dim>>>
-    create_face_points(const unsigned int n)
-    {
-      const dealii::QGauss<1> quadrature(n);
-
-      unsigned int n_face_points = 1;
-      for (unsigned int d = 0; d + 1 < dim; ++d)
-        n_face_points *= n;
-
-      std::vector<std::vector<dealii::Point<dim>>> face_points(2 * dim);
-      for (unsigned int f = 0; f < 2 * dim; ++f)
-        {
-          const unsigned int direction = f / 2;
-          for (unsigned int q = 0; q < n_face_points; ++q)
-            {
-              dealii::Point<dim> point;
-              point[direction] = f % 2;
-              for (unsigned int d = 0, remainder = q; d < dim; ++d)
-                if (d != direction)
-                  {
-                    point[d] = quadrature.point(remainder % n)[0];
-                    remainder /= n;
-                  }
-              face_points[f].push_back(point);
-            }
-        }
-      return face_points;
-    }
 
   } // namespace
 
@@ -368,17 +305,6 @@ namespace MeltPoolDG::LevelSet
     dealii::FullMatrix<double> inverse_mass_matrix(n_dofs, n_dofs);
     inverse_mass_matrix.invert(mass_matrix);
 
-    // cell-wise L2 projection of the distance at the quadrature points
-    const auto project = [&](const std::vector<number> &distance, dealii::Vector<number> &values) {
-      dealii::Vector<number> rhs(n_dofs);
-      for (unsigned int q = 0; q < n_q; ++q)
-        for (unsigned int i = 0; i < n_dofs; ++i)
-          rhs[i] += quadrature.weight(q) * distance[q] * shape_values(q, i);
-      inverse_mass_matrix.vmult(values, rhs);
-    };
-
-    const auto face_points = create_face_points<dim>(2 * (fe_degree + 1));
-
     // number of points per direction of the quadrature of the discrete interface of the level set
     // (points of the distance computation and of the penalty term)
     const unsigned int n_pinned_points_1d = 2 * (fe_degree + 1);
@@ -394,24 +320,21 @@ namespace MeltPoolDG::LevelSet
         {
           local_index[cell->active_cell_index()] = local_cells.size();
           LocalCell<dim, number> local_cell{
-            cell, AffineCellMap<dim>(cell), cell->minimum_vertex_distance(), {}, {}, {}, {}};
+            cell, AffineCellMap<dim>(cell), cell->minimum_vertex_distance(), {}, {}, {}};
           local_cell.unit_points = quadrature.get_points();
           local_cells.emplace_back(std::move(local_cell));
         }
 
     // Discrete interface of the level set phi of the band (with ghost values): zero level sets of
-    // the locally owned cells and points of the faces with sign jumps. If @p local_cells is given,
-    // the quadrature points of the interface are stored as evaluation points of the cells.
-    const auto collect_interface = [&](const VectorType                    &phi,
-                                       DiscreteInterface<dim, number>      &interface,
-                                       std::vector<LocalCell<dim, number>> *local_cells) {
-      const dealii::hp::QCollection<1> q_collection(
-        dealii::QGauss<1>(local_cells != nullptr ? n_pinned_points_1d : fe_degree + 1));
+    // the locally owned cells. The quadrature points of the interface are also stored as
+    // evaluation points of the local cells (penalty term of the projection).
+    const auto collect_interface = [&](const VectorType               &phi,
+                                       DiscreteInterface<dim, number> &interface) {
+      const dealii::hp::QCollection<1> q_collection{dealii::QGauss<1>(n_pinned_points_1d)};
       dealii::NonMatching::DiscreteQuadratureGenerator<dim> quadrature_generator(q_collection,
                                                                                  dof_handler,
                                                                                  phi);
       dealii::Vector<number>                                values(n_dofs);
-      dealii::Vector<number>                                neighbor_values(n_dofs);
       std::vector<dealii::Point<dim>>                       points;
 
       for (const auto &cell : dof_handler.active_cell_iterators())
@@ -430,9 +353,9 @@ namespace MeltPoolDG::LevelSet
           if (not points.empty())
             interface.add_cell(map, values, points);
 
-          if (local_cells != nullptr and local_index[cell->active_cell_index()] >= 0)
+          if (local_index[cell->active_cell_index()] >= 0)
             {
-              auto &local_cell = (*local_cells)[local_index[cell->active_cell_index()]];
+              auto &local_cell = local_cells[local_index[cell->active_cell_index()]];
               Assert(local_cell.cell == cell, dealii::ExcInternalError());
               const number det = std::abs(dealii::determinant(map.jacobian));
               for (unsigned int q = 0; q < surface_quadrature.size(); ++q)
@@ -443,33 +366,6 @@ namespace MeltPoolDG::LevelSet
                     (map.inverse_jacobian_transposed * surface_quadrature.normal_vector(q)).norm());
                 }
             }
-
-          // points of the faces, at which the traces of the cell and its neighbor have opposite
-          // signs (each face once)
-          for (const unsigned int f : cell->face_indices())
-            {
-              if (cell->at_boundary(f))
-                continue;
-              const auto neighbor = cell->neighbor(f);
-              if (neighbor->is_artificial() or neighbor->get_fe().n_dofs_per_cell() == 0)
-                continue;
-              if (neighbor->is_locally_owned() ?
-                    neighbor->active_cell_index() < cell->active_cell_index() :
-                    neighbor->subdomain_id() < cell->subdomain_id())
-                continue;
-
-              const AffineCellMap<dim> neighbor_map(neighbor);
-              neighbor->get_dof_values(phi, neighbor_values);
-              for (const auto &unit_point : face_points[f])
-                {
-                  const dealii::Point<dim> point = map.to_real(unit_point);
-                  const number             value = evaluate_unit(values, unit_point);
-                  const number             neighbor_value =
-                    evaluate_unit(neighbor_values, neighbor_map.to_unit(point));
-                  if (value * neighbor_value < 0.)
-                    interface.add_point(point);
-                }
-            }
         }
     };
 
@@ -477,7 +373,7 @@ namespace MeltPoolDG::LevelSet
     phi.copy_locally_owned_data_from(level_set);
     phi.update_ghost_values();
 
-    // distance used if the interface is empty (or a phase has disappeared)
+    // distance used if the interface is empty
     const auto cap = [](const number distance, const number h) {
       return std::min<number>(distance, 1e3 * h);
     };
@@ -485,159 +381,151 @@ namespace MeltPoolDG::LevelSet
     unsigned int max_n_iterations = 0;
 
     // 1) signed distance to the discrete interface of the level set
-    unsigned int n_interface_cells = 0, n_face_points = 0;
+    unsigned int n_interface_cells = 0;
     {
       DiscreteInterface<dim, number> interface(n_dofs,
                                                n_nearest_interface_points<dim>() *
                                                  n_pinned_points_1d / (fe_degree + 1));
-      collect_interface(phi, interface, &local_cells);
-      std::tie(n_interface_cells, n_face_points) = interface.gather(mpi_comm);
+      collect_interface(phi, interface);
+      n_interface_cells = interface.gather(mpi_comm);
 
       dealii::Vector<number> values(n_dofs);
       for (auto &local_cell : local_cells)
         {
           local_cell.cell->get_dof_values(phi, values);
-          local_cell.distance.resize(local_cell.unit_points.size());
-          for (unsigned int k = 0; k < local_cell.unit_points.size(); ++k)
-            local_cell.distance[k] =
-              k < n_q ?
-                sign(evaluate_unit(values, local_cell.unit_points[k])) *
-                  cap(interface.distance(basis, local_cell.map.to_real(local_cell.unit_points[k])),
-                      local_cell.h) :
-                0.;
+          local_cell.distance.resize(n_q);
+          for (unsigned int q = 0; q < n_q; ++q)
+            local_cell.distance[q] =
+              sign(evaluate_unit(values, local_cell.unit_points[q])) *
+              cap(interface.distance(basis, local_cell.map.to_real(local_cell.unit_points[q])),
+                  local_cell.h);
         }
-      for (auto &local_cell : local_cells)
-        local_cell.signed_distance = local_cell.distance;
       max_n_iterations = std::max(max_n_iterations, interface.get_max_n_iterations());
     }
 
-    // 2) morphological opening of the positive phase (s = 1) and of the negative phase (s = -1)
-    // with the radius r = thickness * h / 2: erosion E = {s d > r} (zero level set of the
-    // cell-wise projection of s d - r) and dilation s d = dist_s(x, boundary of E) + r
-    if (data.thickness > 0.)
-      for (const int s : {1, -1})
-        {
-          VectorType eroded(dof_handler.locally_owned_dofs(), locally_relevant_dofs, mpi_comm);
-          dealii::Vector<number> values(n_dofs);
-          for (const auto &local_cell : local_cells)
-            {
-              std::vector<number> distance(n_q);
-              for (unsigned int q = 0; q < n_q; ++q)
-                distance[q] = s * local_cell.distance[q];
-              project(distance, values);
-              const number radius = 0.5 * data.thickness * local_cell.h;
-              for (auto &value : values)
-                value -= radius;
-              local_cell.cell->set_dof_values(values, eroded);
-            }
-          eroded.update_ghost_values();
-
-          DiscreteInterface<dim, number> interface(n_dofs, n_nearest_interface_points<dim>());
-          collect_interface(eroded, interface, nullptr);
-          interface.gather(mpi_comm);
-
-          for (auto &local_cell : local_cells)
-            {
-              local_cell.cell->get_dof_values(eroded, values);
-              const number radius = 0.5 * data.thickness * local_cell.h;
-              for (unsigned int k = 0; k < local_cell.unit_points.size(); ++k)
-                {
-                  const dealii::Point<dim> &unit_point = local_cell.unit_points[k];
-                  const number              value      = evaluate_unit(values, unit_point);
-                  // empty eroded set: the phase disappears
-                  const number distance =
-                    interface.empty() ?
-                      -cap(std::numeric_limits<number>::infinity(), local_cell.h) :
-                      sign(value) *
-                        cap(interface.distance(basis, local_cell.map.to_real(unit_point)),
-                            local_cell.h);
-                  local_cell.distance[k] = s * (distance + radius);
-                }
-            }
-          max_n_iterations = std::max(max_n_iterations, interface.get_max_n_iterations());
-        }
-
-    // 3) cell-wise projection with the penalty term on the points of the discrete interface,
-    // which survive the opening (|d| < r/2 after the opening). The opened distance is only used
-    // at the points, at which the opening has changed the signed distance by more than r/2 (thin
-    // features, which are removed); elsewhere, the signed distance is projected. Smaller changes
-    // (corners rounded by the opening, the undershoot of the projection in the erosion at ridges
-    // of the distance) are ignored, such that repeated reconstructions do not erode the interface
-    // step by step.
-    constexpr number relative_tolerance = 0.5;
-    const bool       had_ghost_values   = level_set.has_ghost_elements();
+    // 2) cell-wise projection: with the penalty term on the zero level set of the cell (cells
+    // with interface) or plain L2 projection (cells without interface)
+    const bool had_ghost_values = level_set.has_ghost_elements();
     if (had_ghost_values)
       level_set.zero_out_ghost_values();
 
-    unsigned int n_surface_points = 0, n_pinned_points = 0, n_shifted_cells = 0;
+    unsigned int n_surface_points = 0, n_limited_cells = 0, n_shifted_cells = 0;
     {
-      const SignSampler<dim> sign_sampler(fe);
+      // Gauss-Lobatto sample points (p+3 per direction) of the sign checks
+      const dealii::QGaussLobatto<dim> sample_points(fe_degree + 3);
+      dealii::FullMatrix<double>       sample_values(sample_points.size(), n_dofs);
+      for (unsigned int q = 0; q < sample_points.size(); ++q)
+        for (unsigned int i = 0; i < n_dofs; ++i)
+          sample_values(q, i) = fe.shape_value(i, sample_points.point(q));
+      const auto evaluate_samples = [&](const dealii::Vector<number> &values,
+                                        std::vector<number>          &samples) {
+        samples.assign(sample_points.size(), 0.);
+        for (unsigned int q = 0; q < sample_points.size(); ++q)
+          for (unsigned int i = 0; i < n_dofs; ++i)
+            samples[q] += sample_values(q, i) * values[i];
+      };
+
       // margin of the shifted polynomial relative to its undershoot
       constexpr number relative_margin = 0.1;
+      // sign check of the cells with interface: only at the sample points with |phi_old| above
+      // this fraction of the cell size (away from the interface)
+      constexpr number relative_sign_threshold = 0.1;
+      // scaling factors of the update in cells, in which the new polynomial changes the sign
+      constexpr std::array<number, 4> thetas = {{0.5, 0.25, 0.125, 0.0625}};
 
       dealii::FullMatrix<double> matrix(n_dofs, n_dofs);
-      dealii::Vector<number>     rhs(n_dofs), values(n_dofs);
-      std::vector<number>        surface_shape_values(n_dofs);
-      std::vector<number>        target(n_q);
+      dealii::Vector<number> rhs(n_dofs), values(n_dofs), old_values(n_dofs), new_values(n_dofs);
+      std::vector<number>    surface_shape_values(n_dofs), old_samples, samples;
 
       for (const auto &local_cell : local_cells)
         {
-          const number det    = std::abs(dealii::determinant(local_cell.map.jacobian));
-          const number radius = 0.5 * data.thickness * local_cell.h;
+          const number det = std::abs(dealii::determinant(local_cell.map.jacobian));
 
           for (unsigned int i = 0; i < n_dofs; ++i)
             for (unsigned int j = 0; j < n_dofs; ++j)
               matrix(i, j) = det * mass_matrix(i, j);
-          for (unsigned int q = 0; q < n_q; ++q)
-            target[q] = std::abs(local_cell.distance[q] - local_cell.signed_distance[q]) <=
-                            relative_tolerance * radius ?
-                          local_cell.signed_distance[q] :
-                          local_cell.distance[q];
 
           rhs = 0.;
           for (unsigned int q = 0; q < n_q; ++q)
             for (unsigned int i = 0; i < n_dofs; ++i)
-              rhs[i] += det * quadrature.weight(q) * target[q] * shape_values(q, i);
+              rhs[i] += det * quadrature.weight(q) * local_cell.distance[q] * shape_values(q, i);
 
-          bool is_pinned = false;
-          for (unsigned int k = n_q; k < local_cell.unit_points.size(); ++k)
-            {
-              ++n_surface_points;
-              if (data.thickness > 0. and
-                  std::abs(local_cell.distance[k]) >= relative_tolerance * radius)
-                continue;
-              ++n_pinned_points;
-              is_pinned = true;
-              for (unsigned int i = 0; i < n_dofs; ++i)
-                surface_shape_values[i] = fe.shape_value(i, local_cell.unit_points[k]);
-              const number factor = data.penalty * local_cell.h * local_cell.surface_JxW[k - n_q];
-              for (unsigned int i = 0; i < n_dofs; ++i)
-                for (unsigned int j = 0; j < n_dofs; ++j)
-                  matrix(i, j) += factor * surface_shape_values[i] * surface_shape_values[j];
-            }
+          const bool has_interface = local_cell.unit_points.size() > n_q;
 
-          if (is_pinned)
+          if (has_interface)
             {
+              // penalty term on the quadrature points of the zero level set of the cell
+              for (unsigned int k = n_q; k < local_cell.unit_points.size(); ++k)
+                {
+                  ++n_surface_points;
+                  for (unsigned int i = 0; i < n_dofs; ++i)
+                    surface_shape_values[i] = fe.shape_value(i, local_cell.unit_points[k]);
+                  const number factor =
+                    data.penalty * local_cell.h * local_cell.surface_JxW[k - n_q];
+                  for (unsigned int i = 0; i < n_dofs; ++i)
+                    for (unsigned int j = 0; j < n_dofs; ++j)
+                      matrix(i, j) += factor * surface_shape_values[i] * surface_shape_values[j];
+                }
               matrix.gauss_jordan();
-              matrix.vmult(values, rhs);
+              matrix.vmult(new_values, rhs);
+
+              // Sign check: the least-squares fit of the distance, which has kinks at its ridges
+              // (e.g., in the middle of a thin filament or close to its tip), can change the sign
+              // of the polynomial away from the interface. Such a new interface would never be
+              // removed again. The update is scaled by the largest theta, for which the signs of
+              // the old polynomial are kept at the sample points away from the interface.
+              local_cell.cell->get_dof_values(phi, old_values);
+              evaluate_samples(old_values, old_samples);
+              const number threshold   = relative_sign_threshold * local_cell.h;
+              const auto   keeps_signs = [&](const dealii::Vector<number> &candidate) {
+                evaluate_samples(candidate, samples);
+                for (unsigned int q = 0; q < samples.size(); ++q)
+                  if (std::abs(old_samples[q]) > threshold and
+                      sign(samples[q]) != sign(old_samples[q]))
+                    return false;
+                return true;
+              };
+
+              values = new_values;
+              if (not keeps_signs(values))
+                {
+                  ++n_limited_cells;
+                  bool found = false;
+                  for (const number theta : thetas)
+                    {
+                      for (unsigned int i = 0; i < n_dofs; ++i)
+                        values[i] = old_values[i] + theta * (new_values[i] - old_values[i]);
+                      if (keeps_signs(values))
+                        {
+                          found = true;
+                          break;
+                        }
+                    }
+                  if (not found)
+                    values = old_values;
+                }
             }
           else
             {
               inverse_mass_matrix.vmult(values, rhs);
               values /= det;
 
-              // Cells without remaining interface, in which the reconstructed distance has the
-              // same sign at all quadrature points: the projection must not change the sign. Its
-              // undershoot next to an interface, which touches the cell at a face or a vertex,
-              // would create a spurious interface. The polynomial is shifted such that its
-              // minimum is a fraction of the undershoot.
-              const int side         = target[0] > 0. ? 1 : (target[0] < 0. ? -1 : 0);
-              bool      has_one_sign = side != 0;
+              // Cells without interface, in which the reconstructed distance has the same sign at
+              // all quadrature points: the projection must not change the sign. Its undershoot
+              // next to an interface, which touches the cell at a face or a vertex, would create a
+              // spurious interface. The polynomial is shifted such that its minimum is a fraction
+              // of the undershoot.
+              const int side =
+                local_cell.distance[0] > 0. ? 1 : (local_cell.distance[0] < 0. ? -1 : 0);
+              bool has_one_sign = side != 0;
               for (unsigned int q = 1; q < n_q and has_one_sign; ++q)
-                has_one_sign = side * target[q] > 0.;
+                has_one_sign = side * local_cell.distance[q] > 0.;
               if (has_one_sign)
                 {
-                  const number min_value = sign_sampler.min_signed_value(values, side);
+                  evaluate_samples(values, samples);
+                  number min_value = std::numeric_limits<number>::max();
+                  for (const auto sample : samples)
+                    min_value = std::min<number>(min_value, side * sample);
                   if (min_value < 0.)
                     {
                       for (auto &value : values)
@@ -655,14 +543,14 @@ namespace MeltPoolDG::LevelSet
       level_set.update_ghost_values();
 
     n_surface_points = dealii::Utilities::MPI::sum(n_surface_points, mpi_comm);
-    n_pinned_points  = dealii::Utilities::MPI::sum(n_pinned_points, mpi_comm);
+    n_limited_cells  = dealii::Utilities::MPI::sum(n_limited_cells, mpi_comm);
     n_shifted_cells  = dealii::Utilities::MPI::sum(n_shifted_cells, mpi_comm);
     max_n_iterations = dealii::Utilities::MPI::max(max_n_iterations, mpi_comm);
 
     std::ostringstream str;
     str << "geometric reconstruction: " << n_interface_cells << " interface cells, "
-        << n_face_points << " face points, " << n_pinned_points << " of " << n_surface_points
-        << " interface points kept, " << n_shifted_cells << " cells shifted, max. "
+        << n_surface_points << " interface points, " << n_limited_cells
+        << " cells with sign check, " << n_shifted_cells << " cells shifted, max. "
         << max_n_iterations << " iterations";
     Journal::print_line(pcout, str.str(), "narrow_band");
   }
