@@ -780,9 +780,9 @@
         },
         "closed interface correction":
         {
-            "value": "true",
-            "default_value": "true",
-            "documentation": "Continuous level set space: correction of the level set after each time step (after the reinitialization and the subcell distance, and after the initial reinitialization), such that the zero level set is closed: on each face between a cut cell and a cell, which is not cut (excluding the boundary of the domain), the level set has the sign s of the neighbor cell. The minimum of s phi on a face is computed with the Bernstein coefficients of the restriction of the level set to the face and de Casteljau subdivision (any polynomial degree); faces, on which the interface only touches the face, are not changed. Where the interface crosses a face, the cell behind the face is added to the cut cells (closed interface activation; the nodes of the face keep their values, the other nodes of the cell take the values of the semi-Lagrangian step), since the reinitialization has moved the interface into this cell. On the remaining faces, all nodal values of the face are shifted by s (c h - m) (m: minimum of s phi on the face, c: closed interface offset), i.e., the interface is moved back into the cut cell. Thus, the interface only ends at the boundary of the domain. Not used for the discontinuous space.",
+            "value": "false",
+            "default_value": "false",
+            "documentation": "Continuous level set space: correction of the level set after each time step (after the reinitialization and the subcell distance, and after the initial reinitialization), such that the zero level set is closed: on each face between a cut cell and a cell, which is not cut (excluding the boundary of the domain), the level set has the sign s of the neighbor cell. The minimum of s phi on a face is computed with the Bernstein coefficients of the restriction of the level set to the face and de Casteljau subdivision (any polynomial degree); faces, on which the interface only touches the face, are not changed. Where the interface crosses a face, the cell behind the face is added to the cut cells (closed interface activation; the nodes of the face keep their values, the other nodes of the cell take the values of the semi-Lagrangian step), since the reinitialization has moved the interface into this cell. On the remaining faces, all nodal values of the face are shifted by s (c h - m) (m: minimum of s phi on the face, c: closed interface offset), i.e., the interface is moved back into the cut cell. Thus, the interface only ends at the boundary of the domain. Not used for the discontinuous space. Not needed with the level set layers (default), whose outer faces are one cell away from the interface.",
             "pattern": "82",
             "pattern_description": "[Bool]",
             "actions": "82"
@@ -805,50 +805,59 @@
             "pattern_description": "[Double 0...MAX_DOUBLE (inclusive)]",
             "actions": "84"
         },
+        "level set layers":
+        {
+            "value": "1",
+            "default_value": "1",
+            "documentation": "Semi-Lagrangian band: number of layers of vertex neighbors of the cut cells, on which the level set is stored, evaluated and reinitialized together with the cut cells. The outer faces of the stored cells are then at least this number of cells away from the interface, such that the zero level set stays inside of the stored cells without the closed-interface correction (which can be disabled; the minimum of s phi \/ h on the outer faces is printed as a diagnostic). The candidate cells, the reference and the characteristic map are enlarged accordingly. Zero: the level set is only stored on the cut cells (then, the closed interface correction should be enabled). Only used for the semi-Lagrangian band.",
+            "pattern": "85",
+            "pattern_description": "[Integer range 0...2 (inclusive)]",
+            "actions": "85"
+        },
         "level set update cfl":
         {
             "value": "0",
             "default_value": "0",
             "documentation": "Semi-Lagrangian band: sub-cycling of the level-set update for small time steps. If positive, the level set of a time step is evaluated from the last reference level set at the foot points of the nodes at the time of the reference (backward integration of the characteristics over all time steps since the reference or characteristic map, see 'level set update characteristics'), i.e., without accumulating the interpolation errors of the intermediate time steps; these level sets are only corrected by the closed-interface correction. The reinitialization, the insertion of new interface points and the update of the reference are performed, once the maximum displacement of the nodes since the reference exceeds this value times the cell size (the reinitialization frequency then counts these updates). Thus, the number of these operations, whose errors accumulate, does not grow with the number of time steps. Recommended: 0.5 (at most 0.9, since the interface must not leave the candidate cells of the reference). Zero: update in every time step.",
-            "pattern": "85",
+            "pattern": "86",
             "pattern_description": "[Double 0...0.9 (inclusive)]",
-            "actions": "85"
+            "actions": "86"
         },
         "level set update characteristics":
         {
             "value": "integration",
             "default_value": "integration",
             "documentation": "Sub-cycling of the level-set update (level set update cfl > 0): computation of the foot points of the nodes at the time of the reference. integration: backward integration of the characteristics from the current time to the time of the reference (one fourth-order Runge-Kutta step per time step since the reference), which requires the velocity at all these times. map: characteristic map, i.e., the displacement D(x) = x - X(t_ref; x, t) of the nodes since the reference is stored as a continuous (FE_Q) field on the candidate cells of the reference and composed in each time step with the backward characteristic of the time step, D^{n+1}(x) = x - y + D^n(y) with y = X(t^n; x, t^{n+1}) (one fourth-order Runge-Kutta step), which only requires the velocity of the current time step. The interpolation error of D^n at y is proportional to the displacement of the time step, i.e., it does not accumulate with the number of time steps.",
-            "pattern": "86",
+            "pattern": "87",
             "pattern_description": "[Selection integration|map ]",
-            "actions": "86"
+            "actions": "87"
         },
         "reinitialization frequency":
         {
             "value": "1",
             "default_value": "1",
             "documentation": "Reinitialize the level-set field on the cut cells every n-th time step. Set to 0 to disable the frequency-based reinitialization. The semi-Lagrangian band is reinitialized at every update of the reference (only 1 is allowed).",
-            "pattern": "87",
+            "pattern": "88",
             "pattern_description": "[Integer]",
-            "actions": "87"
+            "actions": "88"
         },
         "reinitialization eikonal threshold":
         {
             "value": "0",
             "default_value": "0",
             "documentation": "Reinitialize the level-set field on the cut cells, if the eikonal error sqrt(int (|grad phi| - 1)^2 dx \/ V) on the cut cells exceeds this value. Set to 0 to disable the error-based reinitialization (not available for the semi-Lagrangian band).",
-            "pattern": "88",
+            "pattern": "89",
             "pattern_description": "[Double 0...MAX_DOUBLE (inclusive)]",
-            "actions": "88"
+            "actions": "89"
         },
         "reinitialization displacement":
         {
             "value": "0",
             "default_value": "0",
             "documentation": "Reinitialize the level-set field on the cut cells, once the displacement of the interface since the last reinitialization, estimated by the sum of max |u| dt over the time steps (maximum of the velocity on the band at the beginning of the time step), reaches this length (absolute length, not relative to the cell size). The number of reinitializations then depends on the distance travelled by the interface, but neither on the time step size nor on the cell size. Combined with 'reinitialization frequency' and 'reinitialization eikonal threshold' (a reinitialization is performed, if any criterion holds); set 'reinitialization frequency' to 0 to use this criterion only. For the advected band, combine it with 'extension\/layer redistancing = every_time_step'. Set to 0 to disable the displacement-based reinitialization.",
-            "pattern": "89",
+            "pattern": "90",
             "pattern_description": "[Double 0...MAX_DOUBLE (inclusive)]",
-            "actions": "89"
+            "actions": "90"
         },
         "advected points":
         {
@@ -857,90 +866,108 @@
                 "value": "2",
                 "default_value": "2",
                 "documentation": "Distance relative to the cell size, below which advected interface points of opposite orientation are not used in the reinitialization (unresolved interface, e.g., both sides of a thin filament); the level set of the cut cells closer than 'subcell buffer' times the cell size to them is given by the L2-projection of the signed distance to the points (subcell distance), which the reinitialization keeps as prescribed values.",
-                "pattern": "90",
+                "pattern": "91",
                 "pattern_description": "[Double 0...MAX_DOUBLE (inclusive)]",
-                "actions": "90"
+                "actions": "91"
             },
             "support tolerance":
             {
                 "value": "0.2",
                 "default_value": "0.2",
                 "documentation": "Advected interface points, at which the magnitude of the advected level set exceeds this value times the cell size, are removed (parts of the interface, which the level set has lost).",
-                "pattern": "91",
+                "pattern": "92",
                 "pattern_description": "[Double 0...MAX_DOUBLE (inclusive)]",
-                "actions": "91"
+                "actions": "92"
             },
             "merge distance":
             {
                 "value": "0.05",
                 "default_value": "0.05",
                 "documentation": "Merge distance c_m relative to the cell size of the merge and break-up rules for topology changes. Merge rule (e.g., merging droplets): with the approach a = dt max(0, (u(x - h n) - u(x)) . n) of the flow on the outer side of an advected interface point within one time step, a point in a converging flow (the positive part of the normal velocity difference (u(x - h n) - u(x)) . n exceeds a quarter of the magnitude |u(x - h n) - u(x)| of the velocity difference, independent of a superposed uniform translation) is removed, if the advected level set at the distance c_m h + a on the outer side of the point (opposite to its normal vector) exceeds the value at the point by more than a quarter of this distance (the point lies inside of the phase or at a gap thinner than about c_m h + a), or if a point of a different orientation (n_i . n_j < 1\/2) is closer than the sum of the approaches of the two points and each of them lies on the outer side of the other one (the gap has closed within the time step). Break-up rule (e.g., a neck, which pinches off): the same on the inner side of the point (in the direction of its normal vector; the point is removed, if the level set on the inner side is smaller than the value at the point by more than a quarter of the distance, or if a point of a different orientation within the sum of the approaches lies on the inner side, face to face); in addition, the points, which have crossed a line of converging characteristics within the time step (the velocity changes along the path by D = u(x^n, t^n) - u(x^{n+1}, t^{n+1}), and the velocity at x^{n+1} - dt D differs from the velocity at the new position by more than |D| \/ 2), are removed (e.g., the two sides of a tip, which are squeezed together). The points move forward in time and cannot represent the disappearance of colliding parts of the interface, while the advected level set (backward characteristics) already contains the merged or broken-up interface. Wider gaps, thicker parts of the phase and thin filaments in shear or rotating flows are kept. Zero disables both rules.",
-                "pattern": "92",
+                "pattern": "93",
                 "pattern_description": "[Double 0...MAX_DOUBLE (inclusive)]",
-                "actions": "92"
+                "actions": "93"
             },
             "points per direction":
             {
                 "value": "0",
                 "default_value": "0",
                 "documentation": "Number n of Gauss points per direction of the surface quadrature, at which the advected interface points are seeded on the initial zero level set and inserted into gaps of the point set (0: n = p + 1, i.e., p + 1 points per cut cell in 2D and (p + 1)^2 in 3D). It also sets the minimum distance h \/ n of an inserted point to all points and the minimum spacing h \/ (3 n) of points with the same orientation (the newer point is removed). More points cover small pieces of the interface in the cut cells (fewer cut cells, whose penalty term falls back to the zero level set of the advected level set), pin the zero level set more tightly between the points and shorten the patches of the subcell distance, at a cost proportional to n^(dim-1).",
-                "pattern": "93",
+                "pattern": "94",
                 "pattern_description": "[Integer]",
-                "actions": "93"
+                "actions": "94"
             },
             "patch radius":
             {
                 "value": "0.75",
                 "default_value": "0.75",
                 "documentation": "Radius of the patches of the subcell distance relative to h \/ n (n: points per direction). The usable points of a cut cell share the measure of the zero level set of the advected level set in the cell equally (weights of the penalty term of the reinitialization).",
-                "pattern": "94",
+                "pattern": "95",
                 "pattern_description": "[Double 0...MAX_DOUBLE (inclusive)]",
-                "actions": "94"
+                "actions": "95"
             },
             "subcell buffer":
             {
                 "value": "1",
                 "default_value": "1",
                 "documentation": "Distance relative to the cell size, within which the cut cells around unresolved points are treated as unresolved cells.",
-                "pattern": "95",
+                "pattern": "96",
                 "pattern_description": "[Double 0...MAX_DOUBLE (inclusive)]",
-                "actions": "95"
+                "actions": "96"
             },
             "subcell subdivisions":
             {
                 "value": "4",
                 "default_value": "4",
                 "documentation": "Number of subdivisions per direction of the iterated Gauss quadrature of the L2-projection of the subcell distance and of the sign check.",
-                "pattern": "96",
+                "pattern": "97",
                 "pattern_description": "[Integer range 1...2147483647 (inclusive)]",
-                "actions": "96"
+                "actions": "97"
             },
             "trusted insertion":
             {
                 "value": "true",
                 "default_value": "true",
                 "documentation": "Insert new points into the gaps of the point set only from the trustworthy parts of the zero level set: not in the cut cells closer than 'subcell buffer' h to an unresolved point (level set of the subcell distance), not in the cells blended by the geometric reinitialization and their vertex neighbors, not in the cut cells without usable points (zero level set without the support of points), not at all after a failed elliptic reinitialization (level set before the reinitialization), and no point, which would be unresolved itself (a point of opposite orientation closer than 'unresolved distance' h). The gaps there are filled in a later update (by the gap interpolation or from the level set).",
-                "pattern": "97",
+                "pattern": "98",
                 "pattern_description": "[Bool]",
-                "actions": "97"
+                "actions": "98"
             },
             "gap interpolation distance":
             {
                 "value": "3",
                 "default_value": "3",
-                "documentation": "Gap filling by interpolation (2D): gaps between two neighboring points along the interface (mutual nearest points of the same orientation, see 'gap interpolation max angle', within 60 degrees of the tangent), which are closer than this value times the cell size, are filled by the cubic Hermite interpolation between the points (positions and normal vectors) instead of the zero level set; an interpolated point is only inserted, if it is supported by the level set (|phi| <= 'support tolerance' h, phi increasing along the normal vector). The remaining gaps (e.g., at the ends of chains of points) are filled from the zero level set (see 'trusted insertion'). Zero: no interpolation.",
-                "pattern": "98",
+                "documentation": "Gap filling by interpolation (2D): gaps between two neighboring points along the interface (mutual nearest points of the same orientation, see 'gap interpolation max angle', within 60 degrees of the tangent), which are closer than this value times the cell size, are filled by the cubic Hermite interpolation between the points (positions and normal vectors) instead of the zero level set; an interpolated point is only inserted, if it is supported by the level set (|phi| <= 'support tolerance' h, phi increasing along the normal vector). The remaining gaps (e.g., at the ends of chains of points) are filled from the zero level set (see 'trusted insertion'). In 3D (or with 'gap interpolation fit'), the gaps are filled by the interpolation across the gap between the neighbors closer than this value times the cell size. Zero: no interpolation.",
+                "pattern": "99",
                 "pattern_description": "[Double 0...MAX_DOUBLE (inclusive)]",
-                "actions": "98"
+                "actions": "99"
             },
             "gap interpolation max angle":
             {
                 "value": "75",
                 "default_value": "75",
                 "documentation": "Maximum angle (in degrees, between 0 and 90) between the normal vectors of the two neighboring points of a gap filled by interpolation (see 'gap interpolation distance'); gaps in more strongly curved parts are filled from the zero level set.",
-                "pattern": "99",
+                "pattern": "100",
                 "pattern_description": "[Double 0...90 (inclusive)]",
-                "actions": "99"
+                "actions": "100"
+            },
+            "gap interpolation fit":
+            {
+                "value": "false",
+                "default_value": "false",
+                "documentation": "Fill the gaps by the interpolation across the gap instead of the cubic Hermite interpolation along chains of points (2D; in 3D, always used): the quadrature points of the zero level set farther than h \/ n from all points are moved along the normal vector onto the cubic Hermite curves between neighboring points on opposite sides (same orientation, see 'gap interpolation max angle', closer than 'gap interpolation distance' h), if they are enclosed by these neighbors (no extrapolation beyond the edge of a point set).",
+                "pattern": "101",
+                "pattern_description": "[Bool]",
+                "actions": "101"
+            },
+            "level set insertion":
+            {
+                "value": "false",
+                "default_value": "false",
+                "documentation": "Insert new points from the zero level set into the gaps, which the gap interpolation does not fill (ends of chains of points, parts of the interface without points, see 'trusted insertion'). A point from the level set keeps the error of the level set, which is largest where the level set does not resolve the interface (e.g., the cap of a retracting filament). If false, the gaps are only filled by the interpolation between points, and the parts of the interface without points are represented by the level set (penalty at the Gauss points of its zero level set).",
+                "pattern": "102",
+                "pattern_description": "[Bool]",
+                "actions": "102"
             }
         },
         "continuous reinitialization":
@@ -950,27 +977,27 @@
                 "value": "geometric",
                 "default_value": "geometric",
                 "documentation": "Reinitialization of the continuous level set of the semi-Lagrangian band at each update of the reference (only with the continuous level set space). elliptic: fixed-point iteration of the elliptic reinitialization (parameters of the subsection reinitialization\/elliptic) with the interface penalty at the points; the subcell distance in the unresolved cells is prescribed; if the iteration does not converge, the level set before the reinitialization is kept. geometric: one L2-projection of the signed distance onto the continuous space of the cut cells with the interface penalty at the points (no iteration): the distance is the distance to the zero level set of the evaluated level set (closest-point search on the polynomials of the cut cells) with the sign of the evaluated level set, in the unresolved cells the subcell distance to the points; nodes of cells, in which the projection changes the sign of the evaluated level set away from the interface, are blended towards the evaluated level set.",
-                "pattern": "100",
+                "pattern": "103",
                 "pattern_description": "[Selection elliptic|geometric ]",
-                "actions": "100"
+                "actions": "103"
             },
             "penalty":
             {
                 "value": "100",
                 "default_value": "100",
                 "documentation": "Geometric reinitialization: dimensionless penalty gamma of the interface term gamma h sum_q w_q phi(x_q)^2 at the points (h: cell size, w_q: weights of the points in real space) relative to the L2 term.",
-                "pattern": "101",
+                "pattern": "104",
                 "pattern_description": "[Double 0...MAX_DOUBLE (inclusive)]",
-                "actions": "101"
+                "actions": "104"
             },
             "sign margin":
             {
                 "value": "0.1",
                 "default_value": "0.1",
                 "documentation": "Geometric reinitialization: the sign of the projected level set is checked against the evaluated level set at the Gauss-Lobatto points (p + 3 per direction) of each cut cell, at which the magnitude of the evaluated level set exceeds this value times the cell size.",
-                "pattern": "102",
+                "pattern": "105",
                 "pattern_description": "[Double 0...MAX_DOUBLE (inclusive)]",
-                "actions": "102"
+                "actions": "105"
             }
         },
         "continuous level set":
@@ -980,36 +1007,36 @@
                 "value": "false",
                 "default_value": "false",
                 "documentation": "Compute a continuous level-set field psi on the cut cells (FE_Q of the same degree, continuous across the faces between cut cells) after each time step by the constrained L2-projection of the DG level set phi: (psi, w) + sum_K gamma_K (psi, w)_{Gamma cap K} = (phi, w) on the cut cells, where Gamma is the zero level set of phi. The normal vector (projection of grad psi, normalized at the nodes) and the curvature (projection of -div n) are computed from psi with the filter parameters and linear solvers of the subsections 'normal vector' and 'curvature'. A filter parameter of zero is recommended: the damping biases the normal vector and the curvature on the thin band of cut cells independently of the mesh size. The fields are written to the output as level_set_cg, normal and curvature. The continuous level set does not feed back into the DG level set.",
-                "pattern": "103",
+                "pattern": "106",
                 "pattern_description": "[Bool]",
-                "actions": "103"
+                "actions": "106"
             },
             "interface penalty":
             {
                 "value": "100",
                 "default_value": "100",
                 "documentation": "Dimensionless factor c of the interface penalty gamma_K = c h_K (h_K: cell size), which pins the zero level set of the continuous level set to the zero level set of the DG level set in a least-squares sense. Since the DG level set is discontinuous, the interface may still move; the maximum shift is printed for verbosity level 1. Set to 0 for the plain L2-projection.",
-                "pattern": "104",
+                "pattern": "107",
                 "pattern_description": "[Double 0...MAX_DOUBLE (inclusive)]",
-                "actions": "104"
+                "actions": "107"
             },
             "sign constraints":
             {
                 "value": "false",
                 "default_value": "false",
                 "documentation": "Enforce the signs of the cells, which are not cut, on the continuous level set, such that its zero level set does not leave the cut cells (it may otherwise cut the corner of a neighboring cell, where the continuous level set is not defined, if the DG level set jumps near a vertex of the band boundary). If the continuous level set has the wrong sign (or zero) at a node or between the nodes (checked at 4p+1 points per direction) of a face, edge or vertex shared with a cell, which is not cut, all nodal values of this face, edge or vertex are constrained to their values with the sign s of this cell and at least the magnitude c h (c: 'sign constraint offset'; the interior nodal values are raised further, if the sign still changes between the nodes), and the projection is repeated (at most five times). The numbers of constrained nodal values and of projections are printed for verbosity level 1. Requires the tracked signs of the cells: narrow band\/type = semi_lagrangian or advected_layers with extension\/redistancing = signed_distance or scaled_signed_distance.",
-                "pattern": "105",
+                "pattern": "108",
                 "pattern_description": "[Bool]",
-                "actions": "105"
+                "actions": "108"
             },
             "sign constraint offset":
             {
                 "value": "0.01",
                 "default_value": "0.01",
                 "documentation": "Magnitude c of the constrained nodal values s c h of the sign constraints relative to the cell size h.",
-                "pattern": "106",
+                "pattern": "109",
                 "pattern_description": "[Double 0...MAX_DOUBLE (inclusive)]",
-                "actions": "106"
+                "actions": "109"
             },
             "linear solver":
             {
@@ -1018,63 +1045,63 @@
                     "value": "CG",
                     "default_value": "CG",
                     "documentation": "Set this parameter for choosing an iterative linear solver type.",
-                    "pattern": "107",
+                    "pattern": "110",
                     "pattern_description": "[Selection CG|GMRES ]",
-                    "actions": "107"
+                    "actions": "110"
                 },
                 "preconditioner type":
                 {
                     "value": "ILU",
                     "default_value": "ILU",
                     "documentation": "Set this parameter for choosing a preconditioner type.",
-                    "pattern": "108",
+                    "pattern": "111",
                     "pattern_description": "[Selection Identity|AMG|ILU|Diagonal ]",
-                    "actions": "108"
+                    "actions": "111"
                 },
                 "max iterations":
                 {
                     "value": "1000",
                     "default_value": "1000",
                     "documentation": "Set the maximum number of iterations for solving the linear system of equations.",
-                    "pattern": "109",
+                    "pattern": "112",
                     "pattern_description": "[Integer]",
-                    "actions": "109"
+                    "actions": "112"
                 },
                 "rel tolerance":
                 {
                     "value": "1e-12",
                     "default_value": "1e-12",
                     "documentation": "Set the relative tolerance for a successful solution of the linear system of equations.",
-                    "pattern": "110",
+                    "pattern": "113",
                     "pattern_description": "[Double -MAX_DOUBLE...MAX_DOUBLE (inclusive)]",
-                    "actions": "110"
+                    "actions": "113"
                 },
                 "abs tolerance":
                 {
                     "value": "1e-20",
                     "default_value": "1e-20",
                     "documentation": "Set the absolute tolerance for a successful solution of the linear system of equations.",
-                    "pattern": "111",
+                    "pattern": "114",
                     "pattern_description": "[Double -MAX_DOUBLE...MAX_DOUBLE (inclusive)]",
-                    "actions": "111"
+                    "actions": "114"
                 },
                 "do matrix free":
                 {
                     "value": "true",
                     "default_value": "true",
                     "documentation": "Set this parameter if a matrix free solution procedure should be performed.",
-                    "pattern": "112",
+                    "pattern": "115",
                     "pattern_description": "[Bool]",
-                    "actions": "112"
+                    "actions": "115"
                 },
                 "monitor type":
                 {
                     "value": "none",
                     "default_value": "none",
                     "documentation": "Set the monitor type of the linear solver.",
-                    "pattern": "113",
+                    "pattern": "116",
                     "pattern_description": "[Selection none|reduced|all ]",
-                    "actions": "113"
+                    "actions": "116"
                 }
             }
         }
@@ -1088,18 +1115,18 @@
                 "value": "not_initialized",
                 "default_value": "not_initialized",
                 "documentation": "Finite Element.FE_Q: hexahedral continuous finite element with polynomial degree p; FE_SimplexP: tetrahedral continuous finite element with polynomial degree p; FE_Q_iso_Q1: hexahedral continuous finite element with p subdivisions containing linear elements; FE_DGQ: hexahedral discontinuous finite element with polynomial degree p",
-                "pattern": "114",
+                "pattern": "117",
                 "pattern_description": "[Selection not_initialized|FE_Q|FE_SimplexP|FE_Q_iso_Q1|FE_DGQ ]",
-                "actions": "114"
+                "actions": "117"
             },
             "degree":
             {
                 "value": "-1",
                 "default_value": "-1",
                 "documentation": "Defines the degree p of the finite element type. If \"type\" is \"FE_Q_iso_Q1\" this parameter defines the number of subdivisions.",
-                "pattern": "115",
+                "pattern": "118",
                 "pattern_description": "[Integer range -2147483648...2147483647 (inclusive)]",
-                "actions": "115"
+                "actions": "118"
             }
         },
         "predictor":
@@ -1109,18 +1136,18 @@
                 "value": "none",
                 "default_value": "none",
                 "documentation": "Choose a predictor type: none: use old value as initial guess; zero: se zeros as initial guess; linear_extrapolation: calculate the predictor by a linear combination from the two old solution vectors; least_squares_projection: least squares projection (WIP)",
-                "pattern": "116",
+                "pattern": "119",
                 "pattern_description": "[Selection none|zero|linear_extrapolation|least_squares_projection ]",
-                "actions": "116"
+                "actions": "119"
             },
             "n old solutions":
             {
                 "value": "2",
                 "default_value": "2",
                 "documentation": "Choose the number of old solution vectors considered.This parameter is only relevant for least squares projection.For all other predictors, this parameter will be set appropriately.",
-                "pattern": "117",
+                "pattern": "120",
                 "pattern_description": "[Integer]",
-                "actions": "117"
+                "actions": "120"
             }
         },
         "linear solver":
@@ -1130,63 +1157,63 @@
                 "value": "CG",
                 "default_value": "CG",
                 "documentation": "Set this parameter for choosing an iterative linear solver type.",
-                "pattern": "118",
+                "pattern": "121",
                 "pattern_description": "[Selection CG|GMRES ]",
-                "actions": "118"
+                "actions": "121"
             },
             "preconditioner type":
             {
                 "value": "Diagonal",
                 "default_value": "Diagonal",
                 "documentation": "Set this parameter for choosing a preconditioner type.",
-                "pattern": "119",
+                "pattern": "122",
                 "pattern_description": "[Selection Identity|AMG|ILU|Diagonal ]",
-                "actions": "119"
+                "actions": "122"
             },
             "max iterations":
             {
                 "value": "10000",
                 "default_value": "10000",
                 "documentation": "Set the maximum number of iterations for solving the linear system of equations.",
-                "pattern": "120",
+                "pattern": "123",
                 "pattern_description": "[Integer]",
-                "actions": "120"
+                "actions": "123"
             },
             "rel tolerance":
             {
                 "value": "1e-12",
                 "default_value": "1e-12",
                 "documentation": "Set the relative tolerance for a successful solution of the linear system of equations.",
-                "pattern": "121",
+                "pattern": "124",
                 "pattern_description": "[Double -MAX_DOUBLE...MAX_DOUBLE (inclusive)]",
-                "actions": "121"
+                "actions": "124"
             },
             "abs tolerance":
             {
                 "value": "1e-20",
                 "default_value": "1e-20",
                 "documentation": "Set the absolute tolerance for a successful solution of the linear system of equations.",
-                "pattern": "122",
+                "pattern": "125",
                 "pattern_description": "[Double -MAX_DOUBLE...MAX_DOUBLE (inclusive)]",
-                "actions": "122"
+                "actions": "125"
             },
             "do matrix free":
             {
                 "value": "true",
                 "default_value": "true",
                 "documentation": "Set this parameter if a matrix free solution procedure should be performed.",
-                "pattern": "123",
+                "pattern": "126",
                 "pattern_description": "[Bool]",
-                "actions": "123"
+                "actions": "126"
             },
             "monitor type":
             {
                 "value": "none",
                 "default_value": "none",
                 "documentation": "Set the monitor type of the linear solver.",
-                "pattern": "124",
+                "pattern": "127",
                 "pattern_description": "[Selection none|reduced|all ]",
-                "actions": "124"
+                "actions": "127"
             }
         },
         "enable":
@@ -1194,18 +1221,18 @@
             "value": "true",
             "default_value": "true",
             "documentation": "Set to true to activate reinitialization.",
-            "pattern": "125",
+            "pattern": "128",
             "pattern_description": "[Bool]",
-            "actions": "125"
+            "actions": "128"
         },
         "type":
         {
             "value": "olsson2007",
             "default_value": "olsson2007",
             "documentation": "Sets the type of reinitialization model that should be used.",
-            "pattern": "126",
+            "pattern": "129",
             "pattern_description": "[Selection olsson2007|elliptic|geometric ]",
-            "actions": "126"
+            "actions": "129"
         },
         "interface thickness parameter":
         {
@@ -1214,18 +1241,18 @@
                 "value": "proportional_to_cell_size",
                 "default_value": "proportional_to_cell_size",
                 "documentation": "Choose the value type of the interface thickness parameter.",
-                "pattern": "127",
+                "pattern": "130",
                 "pattern_description": "[Selection proportional_to_cell_size|absolute_value|number_of_cells_across_interface ]",
-                "actions": "127"
+                "actions": "130"
             },
             "val":
             {
                 "value": "0.5",
                 "default_value": "0.5",
                 "documentation": "Defines the value of the chosen interface thickness parameter type.",
-                "pattern": "128",
+                "pattern": "131",
                 "pattern_description": "[Double -MAX_DOUBLE...MAX_DOUBLE (inclusive)]",
-                "actions": "128"
+                "actions": "131"
             }
         },
         "elliptic":
@@ -1235,36 +1262,36 @@
                 "value": "0",
                 "default_value": "0",
                 "documentation": "Penalty parameter for the enforcement of the initial position of the zero level-set iso-surface during the elliptic reinitialization.",
-                "pattern": "129",
+                "pattern": "132",
                 "pattern_description": "[Double 0...MAX_DOUBLE (inclusive)]",
-                "actions": "129"
+                "actions": "132"
             },
             "nonlinear solver type":
             {
                 "value": "fixed point",
                 "default_value": "fixed point",
                 "documentation": "Sets the nonlinear solver used for elliptic reinitialization.",
-                "pattern": "130",
+                "pattern": "133",
                 "pattern_description": "[Selection newton|fixed point ]",
-                "actions": "130"
+                "actions": "133"
             },
             "interior penalty scaling factor":
             {
                 "value": "10",
                 "default_value": "10",
                 "documentation": "Scaling factor for the interior penalty term in the elliptic reinitialization operator.",
-                "pattern": "131",
+                "pattern": "134",
                 "pattern_description": "[Double 0...MAX_DOUBLE (inclusive)]",
-                "actions": "131"
+                "actions": "134"
             },
             "intersected cells only":
             {
                 "value": "false",
                 "default_value": "false",
                 "documentation": "If true, the level-set field is only defined on the cells intersected by the zero level-set iso-surface (FE_DGQ on intersected cells, FE_Nothing elsewhere) and the elliptic reinitialization is solved on these cells only. Requires FE_DGQ elements and the fixed point solver.",
-                "pattern": "132",
+                "pattern": "135",
                 "pattern_description": "[Bool]",
-                "actions": "132"
+                "actions": "135"
             },
             "nlsolve":
             {
@@ -1273,72 +1300,72 @@
                     "value": "5",
                     "default_value": "5",
                     "documentation": "Set the number of maximum nonlinear iterations with standard tolerances.",
-                    "pattern": "133",
+                    "pattern": "136",
                     "pattern_description": "[Integer range -2147483648...2147483647 (inclusive)]",
-                    "actions": "133"
+                    "actions": "136"
                 },
                 "field correction tolerance":
                 {
                     "value": "2.22507e-308",
                     "default_value": "2.22507e-308",
                     "documentation": "Set the tolerance for the maximum allowed correction of the unknown field.",
-                    "pattern": "134",
+                    "pattern": "137",
                     "pattern_description": "[Double -MAX_DOUBLE...MAX_DOUBLE (inclusive)]",
-                    "actions": "134"
+                    "actions": "137"
                 },
                 "residual tolerance":
                 {
                     "value": "2.22507e-308",
                     "default_value": "2.22507e-308",
                     "documentation": "Set the tolerance for the maximum allowed residual of the nonlinear system.",
-                    "pattern": "135",
+                    "pattern": "138",
                     "pattern_description": "[Double -MAX_DOUBLE...MAX_DOUBLE (inclusive)]",
-                    "actions": "135"
+                    "actions": "138"
                 },
                 "max nonlinear iterations alt":
                 {
                     "value": "0",
                     "default_value": "0",
                     "documentation": "Set the number of maximum nonlinear iterations with alternative tolerances.",
-                    "pattern": "136",
+                    "pattern": "139",
                     "pattern_description": "[Integer range -2147483648...2147483647 (inclusive)]",
-                    "actions": "136"
+                    "actions": "139"
                 },
                 "field correction tolerance alt":
                 {
                     "value": "2.22507e-308",
                     "default_value": "2.22507e-308",
                     "documentation": "Set the alternative tolerance for the maximum allowed correction of the unknown field.",
-                    "pattern": "137",
+                    "pattern": "140",
                     "pattern_description": "[Double -MAX_DOUBLE...MAX_DOUBLE (inclusive)]",
-                    "actions": "137"
+                    "actions": "140"
                 },
                 "residual tolerance alt":
                 {
                     "value": "2.22507e-308",
                     "default_value": "2.22507e-308",
                     "documentation": "Set the alternative tolerance for the maximum allowed residual of the nonlinear system.",
-                    "pattern": "138",
+                    "pattern": "141",
                     "pattern_description": "[Double -MAX_DOUBLE...MAX_DOUBLE (inclusive)]",
-                    "actions": "138"
+                    "actions": "141"
                 },
                 "use relative tolerances":
                 {
                     "value": "false",
                     "default_value": "false",
                     "documentation": "Set to true to interpret the residual tolerances relative to the norm of the initial residual and the field correction tolerances relative to the norm of the current solution. If the respective reference norm is zero, the tolerance is applied as an absolute value.",
-                    "pattern": "139",
+                    "pattern": "142",
                     "pattern_description": "[Bool]",
-                    "actions": "139"
+                    "actions": "142"
                 },
                 "verbosity level":
                 {
                     "value": "1",
                     "default_value": "1",
                     "documentation": "Set to one for detailed solver output.",
-                    "pattern": "140",
+                    "pattern": "143",
                     "pattern_description": "[Integer range -2147483648...2147483647 (inclusive)]",
-                    "actions": "140"
+                    "actions": "143"
                 }
             }
         },
@@ -1349,18 +1376,18 @@
                 "value": "0",
                 "default_value": "0",
                 "documentation": "Choose the verbosity level. 0 means silent, 1 means verbose.",
-                "pattern": "141",
+                "pattern": "144",
                 "pattern_description": "[Integer]",
-                "actions": "141"
+                "actions": "144"
             },
             "max distance":
             {
                 "value": "1.61792e+308",
                 "default_value": "1.61792e+308",
                 "documentation": "Maximum distance from the zero-level-set where the signeddistance function is reconstructed.",
-                "pattern": "142",
+                "pattern": "145",
                 "pattern_description": "[Double 0...MAX_DOUBLE (inclusive)]",
-                "actions": "142"
+                "actions": "145"
             }
         },
         "hyperbolic":
@@ -1372,45 +1399,45 @@
                     "value": "-1",
                     "default_value": "-1",
                     "documentation": "Defines the number of initial reinitialization steps of the level set function. In the default case, the number is set equal to the number of max n steps.",
-                    "pattern": "143",
+                    "pattern": "146",
                     "pattern_description": "[Integer range -2147483648...2147483647 (inclusive)]",
-                    "actions": "143"
+                    "actions": "146"
                 },
                 "pseudo time step size":
                 {
                     "value": "-1",
                     "default_value": "-1",
                     "documentation": "Sets the reinitialization time step size. By default, it is computed from the cell size.",
-                    "pattern": "144",
+                    "pattern": "147",
                     "pattern_description": "[Double -MAX_DOUBLE...MAX_DOUBLE (inclusive)]",
-                    "actions": "144"
+                    "actions": "147"
                 },
                 "pseudo time step factor":
                 {
                     "value": "1",
                     "default_value": "1",
                     "documentation": "Factor on the reinitialization time step size that is computed from the cell size.",
-                    "pattern": "145",
+                    "pattern": "148",
                     "pattern_description": "[Double -MAX_DOUBLE...MAX_DOUBLE (inclusive)]",
-                    "actions": "145"
+                    "actions": "148"
                 },
                 "max n steps":
                 {
                     "value": "5",
                     "default_value": "5",
                     "documentation": "Sets the maximum number of reinitialization steps.",
-                    "pattern": "146",
+                    "pattern": "149",
                     "pattern_description": "[Integer]",
-                    "actions": "146"
+                    "actions": "149"
                 },
                 "tolerance":
                 {
                     "value": "2.22507e-308",
                     "default_value": "2.22507e-308",
                     "documentation": "Set the tolerance for reinitialization. If the maximum change of the level set field exceeds the tolerance, reinitialization steps will be performed.",
-                    "pattern": "147",
+                    "pattern": "150",
                     "pattern_description": "[Double -MAX_DOUBLE...MAX_DOUBLE (inclusive)]",
-                    "actions": "147"
+                    "actions": "150"
                 }
             },
             "Continuous Galerkin":
@@ -1420,36 +1447,36 @@
                     "value": "meltpooldg",
                     "default_value": "meltpooldg",
                     "documentation": "Choose the corresponding implementation of the reinitialization operation.",
-                    "pattern": "148",
+                    "pattern": "151",
                     "pattern_description": "[Selection meltpooldg|adaflo ]",
-                    "actions": "148"
+                    "actions": "151"
                 },
                 "tangential diffusion factor":
                 {
                     "value": "0",
                     "default_value": "0",
                     "documentation": "Factor that multiplies the normal diffusion factor, i.e., the diffusion length, to obtain the diffusion factor in the tangential direction.",
-                    "pattern": "149",
+                    "pattern": "152",
                     "pattern_description": "[Double 0...MAX_DOUBLE (inclusive)]",
-                    "actions": "149"
+                    "actions": "152"
                 },
                 "interface constraint type":
                 {
                     "value": "none",
                     "default_value": "none",
                     "documentation": "Technique to enforce the initial position of the zero level-set iso-surface during the reinitialization. none: no enforcement. surface_penalty: penalty term integrated over the interface, scaled by the interface penalty parameter. dirichlet: the DoFs of all cells intersected by the interface are fixed by Dirichlet constraints.",
-                    "pattern": "150",
+                    "pattern": "153",
                     "pattern_description": "[Selection none|surface_penalty|dirichlet ]",
-                    "actions": "150"
+                    "actions": "153"
                 },
                 "interface penalty parameter":
                 {
                     "value": "0",
                     "default_value": "0",
                     "documentation": "Dimensionless penalty factor for the weak enforcement of the initial position of the zero level-set iso-surface during the reinitialization. It is scaled by h\/dtau, with the cell size h and the pseudo-time step dtau, to obtain the penalty coefficient. Only used for the interface constraint type surface_penalty.",
-                    "pattern": "151",
+                    "pattern": "154",
                     "pattern_description": "[Double 0...MAX_DOUBLE (inclusive)]",
-                    "actions": "151"
+                    "actions": "154"
                 }
             },
             "Discontinuous Galerkin":
@@ -1459,126 +1486,126 @@
                     "value": "0.25",
                     "default_value": "0.25",
                     "documentation": "Set the factor for diffusivity.",
-                    "pattern": "152",
+                    "pattern": "155",
                     "pattern_description": "[Double -MAX_DOUBLE...MAX_DOUBLE (inclusive)]",
-                    "actions": "152"
+                    "actions": "155"
                 },
                 "IP diffusion":
                 {
                     "value": "100",
                     "default_value": "100",
                     "documentation": "Set the internal penalty for diffusivity.",
-                    "pattern": "153",
+                    "pattern": "156",
                     "pattern_description": "[Double -MAX_DOUBLE...MAX_DOUBLE (inclusive)]",
-                    "actions": "153"
+                    "actions": "156"
                 },
                 "use const gradient in RI":
                 {
                     "value": "false",
                     "default_value": "false",
                     "documentation": "Set if the Godunov gradient should be updated every reinitialization step.",
-                    "pattern": "154",
+                    "pattern": "157",
                     "pattern_description": "[Bool]",
-                    "actions": "154"
+                    "actions": "157"
                 },
                 "do CFL based time stepping":
                 {
                     "value": "false",
                     "default_value": "false",
                     "documentation": "Sets a flag if the time stepping should be based on the CFL condition.",
-                    "pattern": "155",
+                    "pattern": "158",
                     "pattern_description": "[Bool]",
-                    "actions": "155"
+                    "actions": "158"
                 },
                 "time integration scheme":
                 {
                     "value": "LSRK_stage_5_order_4",
                     "default_value": "LSRK_stage_5_order_4",
                     "documentation": "Determines the general time integration scheme for the pseudo-time integration of the reinitialization equation.",
-                    "pattern": "156",
+                    "pattern": "159",
                     "pattern_description": "[Selection not_initialized|LSRK_stage_1_order_1|LSRK_stage_3_order_3|LSRK_stage_5_order_4|LSRK_stage_7_order_4|LSRK_stage_9_order_5|RKC_n_stages|SSP_RK_stage_1_order_1|SSP_RK_stage_2_order_2|SSP_RK_stage_3_order_3|implicit_euler|explicit_euler|crank_nicolson|bdf_1|bdf_2|bdf_3|bdf_4|bdf_5|bdf_6|imex ]",
-                    "actions": "156"
+                    "actions": "159"
                 },
                 "IMEX integration scheme":
                 {
                     "value": "not_initialized",
                     "default_value": "not_initialized",
                     "documentation": "If an IMEX integration scheme is specified, the integration in pseudo time of the reinitialization is done with an implicit-explicit scheme. This means that the diffusion part is treated with the IMEX integration scheme and the Hamiltonian is treated with the general time integration scheme. When choosing an implicit scheme with A-stability, larger time steps can be chosen, only limited by the stability of the Hamiltonian part. This is done since the diffusion part is the most restrictive part for explicit time integration schemes. If a scheme is set, the time step calculation based on a CFL number assumes an A-stable scheme and only calculates the time step based on the Hamiltonian.",
-                    "pattern": "157",
+                    "pattern": "160",
                     "pattern_description": "[Selection not_initialized|LSRK_stage_1_order_1|LSRK_stage_3_order_3|LSRK_stage_5_order_4|LSRK_stage_7_order_4|LSRK_stage_9_order_5|RKC_n_stages|SSP_RK_stage_1_order_1|SSP_RK_stage_2_order_2|SSP_RK_stage_3_order_3|implicit_euler|explicit_euler|crank_nicolson|bdf_1|bdf_2|bdf_3|bdf_4|bdf_5|bdf_6|imex ]",
-                    "actions": "157"
+                    "actions": "160"
                 },
                 "CFL":
                 {
                     "value": "1",
                     "default_value": "1",
                     "documentation": "Set a CFL number for the pseudo-time stepping in reinitialization.",
-                    "pattern": "158",
+                    "pattern": "161",
                     "pattern_description": "[Double -MAX_DOUBLE...MAX_DOUBLE (inclusive)]",
-                    "actions": "158"
+                    "actions": "161"
                 },
                 "avoid zero division smoothed signum":
                 {
                     "value": "1e-16",
                     "default_value": "1e-16",
                     "documentation": "Sets a constant to avoid zero division in the computation of the smoothed signum.",
-                    "pattern": "159",
+                    "pattern": "162",
                     "pattern_description": "[Double -MAX_DOUBLE...MAX_DOUBLE (inclusive)]",
-                    "actions": "159"
+                    "actions": "162"
                 },
                 "signum smoothness paramater":
                 {
                     "value": "2",
                     "default_value": "2",
                     "documentation": "Sets the smoothness parameter for the smoothed signum.",
-                    "pattern": "160",
+                    "pattern": "163",
                     "pattern_description": "[Double -MAX_DOUBLE...MAX_DOUBLE (inclusive)]",
-                    "actions": "160"
+                    "actions": "163"
                 },
                 "use directed diffusion stabilization":
                 {
                     "value": "false",
                     "default_value": "false",
                     "documentation": "Sets a flag if directed diffusion stabilization should be used for reinitialization.",
-                    "pattern": "161",
+                    "pattern": "164",
                     "pattern_description": "[Bool]",
-                    "actions": "161"
+                    "actions": "164"
                 },
                 "hyperbolic weighting function_type":
                 {
                     "value": "smoothed_signum",
                     "default_value": "smoothed_signum",
                     "documentation": "Sets the type of weighting function for the hyperbolic part of the reinitialization equation.",
-                    "pattern": "162",
+                    "pattern": "165",
                     "pattern_description": "[Selection smoothed_signum|initial_levelset ]",
-                    "actions": "162"
+                    "actions": "165"
                 },
                 "use spatially constant diffusion":
                 {
                     "value": "true",
                     "default_value": "true",
                     "documentation": "Sets a flag if a spatially constant diffusion should be used for reinitialization.",
-                    "pattern": "163",
+                    "pattern": "166",
                     "pattern_description": "[Bool]",
-                    "actions": "163"
+                    "actions": "166"
                 },
                 "use interface movement penalization":
                 {
                     "value": "false",
                     "default_value": "false",
                     "documentation": "Sets a flag if a penalization of the interface movement should be used.",
-                    "pattern": "164",
+                    "pattern": "167",
                     "pattern_description": "[Bool]",
-                    "actions": "164"
+                    "actions": "167"
                 },
                 "gradient error time derivative threshold":
                 {
                     "value": "1e-16",
                     "default_value": "1e-16",
                     "documentation": "Sets the threshold in the time derivative when a reinitialization procedure reaches a stationary point.",
-                    "pattern": "165",
+                    "pattern": "168",
                     "pattern_description": "[Double -MAX_DOUBLE...MAX_DOUBLE (inclusive)]",
-                    "actions": "165"
+                    "actions": "168"
                 }
             }
         }
@@ -1590,36 +1617,36 @@
             "value": "0",
             "default_value": "0",
             "documentation": "normal vector computation: damping = (cell size)²  * filter parameter",
-            "pattern": "166",
+            "pattern": "169",
             "pattern_description": "[Double -MAX_DOUBLE...MAX_DOUBLE (inclusive)]",
-            "actions": "166"
+            "actions": "169"
         },
         "implementation":
         {
             "value": "meltpooldg",
             "default_value": "meltpooldg",
             "documentation": "Choose the corresponding implementation of the normal vector operation.",
-            "pattern": "167",
+            "pattern": "170",
             "pattern_description": "[Selection meltpooldg|adaflo ]",
-            "actions": "167"
+            "actions": "170"
         },
         "verbosity level":
         {
             "value": "-1",
             "default_value": "-1",
             "documentation": "Sets the maximum verbosity level of the console output. The maximum level with respect to the  base value is decisive.",
-            "pattern": "168",
+            "pattern": "171",
             "pattern_description": "[Integer range -2147483648...2147483647 (inclusive)]",
-            "actions": "168"
+            "actions": "171"
         },
         "compute normalized vector":
         {
             "value": "false",
             "default_value": "false",
             "documentation": "If set to true, the normal vector resulting from the filtering equation will be a unit vector.",
-            "pattern": "169",
+            "pattern": "172",
             "pattern_description": "[Bool]",
-            "actions": "169"
+            "actions": "172"
         },
         "narrow band":
         {
@@ -1628,18 +1655,18 @@
                 "value": "false",
                 "default_value": "false",
                 "documentation": "Set this parameter to true to compute the normal vector only in the interfacial region.",
-                "pattern": "170",
+                "pattern": "173",
                 "pattern_description": "[Bool]",
-                "actions": "170"
+                "actions": "173"
             },
             "level set threshold":
             {
                 "value": "1",
                 "default_value": "1",
                 "documentation": "If narrow band is enabled to true this parameter determines the level set treshold for the narrow band.",
-                "pattern": "171",
+                "pattern": "174",
                 "pattern_description": "[Double -MAX_DOUBLE...MAX_DOUBLE (inclusive)]",
-                "actions": "171"
+                "actions": "174"
             }
         },
         "predictor":
@@ -1649,18 +1676,18 @@
                 "value": "none",
                 "default_value": "none",
                 "documentation": "Choose a predictor type: none: use old value as initial guess; zero: se zeros as initial guess; linear_extrapolation: calculate the predictor by a linear combination from the two old solution vectors; least_squares_projection: least squares projection (WIP)",
-                "pattern": "172",
+                "pattern": "175",
                 "pattern_description": "[Selection none|zero|linear_extrapolation|least_squares_projection ]",
-                "actions": "172"
+                "actions": "175"
             },
             "n old solutions":
             {
                 "value": "2",
                 "default_value": "2",
                 "documentation": "Choose the number of old solution vectors considered.This parameter is only relevant for least squares projection.For all other predictors, this parameter will be set appropriately.",
-                "pattern": "173",
+                "pattern": "176",
                 "pattern_description": "[Integer]",
-                "actions": "173"
+                "actions": "176"
             }
         },
         "linear solver":
@@ -1670,63 +1697,63 @@
                 "value": "CG",
                 "default_value": "CG",
                 "documentation": "Set this parameter for choosing an iterative linear solver type.",
-                "pattern": "174",
+                "pattern": "177",
                 "pattern_description": "[Selection CG|GMRES ]",
-                "actions": "174"
+                "actions": "177"
             },
             "preconditioner type":
             {
                 "value": "Diagonal",
                 "default_value": "Diagonal",
                 "documentation": "Set this parameter for choosing a preconditioner type.",
-                "pattern": "175",
+                "pattern": "178",
                 "pattern_description": "[Selection Identity|AMG|ILU|Diagonal ]",
-                "actions": "175"
+                "actions": "178"
             },
             "max iterations":
             {
                 "value": "10000",
                 "default_value": "10000",
                 "documentation": "Set the maximum number of iterations for solving the linear system of equations.",
-                "pattern": "176",
+                "pattern": "179",
                 "pattern_description": "[Integer]",
-                "actions": "176"
+                "actions": "179"
             },
             "rel tolerance":
             {
                 "value": "1e-12",
                 "default_value": "1e-12",
                 "documentation": "Set the relative tolerance for a successful solution of the linear system of equations.",
-                "pattern": "177",
+                "pattern": "180",
                 "pattern_description": "[Double -MAX_DOUBLE...MAX_DOUBLE (inclusive)]",
-                "actions": "177"
+                "actions": "180"
             },
             "abs tolerance":
             {
                 "value": "1e-20",
                 "default_value": "1e-20",
                 "documentation": "Set the absolute tolerance for a successful solution of the linear system of equations.",
-                "pattern": "178",
+                "pattern": "181",
                 "pattern_description": "[Double -MAX_DOUBLE...MAX_DOUBLE (inclusive)]",
-                "actions": "178"
+                "actions": "181"
             },
             "do matrix free":
             {
                 "value": "true",
                 "default_value": "true",
                 "documentation": "Set this parameter if a matrix free solution procedure should be performed.",
-                "pattern": "179",
+                "pattern": "182",
                 "pattern_description": "[Bool]",
-                "actions": "179"
+                "actions": "182"
             },
             "monitor type":
             {
                 "value": "none",
                 "default_value": "none",
                 "documentation": "Set the monitor type of the linear solver.",
-                "pattern": "180",
+                "pattern": "183",
                 "pattern_description": "[Selection none|reduced|all ]",
-                "actions": "180"
+                "actions": "183"
             }
         },
         "Discontinous Galerkin":
@@ -1736,9 +1763,9 @@
                 "value": "100",
                 "default_value": "100",
                 "documentation": "Set the jump penalty factor of the diffusion term",
-                "pattern": "181",
+                "pattern": "184",
                 "pattern_description": "[Double -MAX_DOUBLE...MAX_DOUBLE (inclusive)]",
-                "actions": "181"
+                "actions": "184"
             }
         }
     },
@@ -1749,45 +1776,45 @@
             "value": "true",
             "default_value": "true",
             "documentation": "Set this parameter to true if curvature should be computed. This is required in case of surface tension forces.",
-            "pattern": "182",
+            "pattern": "185",
             "pattern_description": "[Bool]",
-            "actions": "182"
+            "actions": "185"
         },
         "do curvature correction":
         {
             "value": "false",
             "default_value": "false",
             "documentation": "Set this parameter to true if the curvature value at the discrete interface i.e. where the level set is 0, should be extended to the interface region.",
-            "pattern": "183",
+            "pattern": "186",
             "pattern_description": "[Bool]",
-            "actions": "183"
+            "actions": "186"
         },
         "filter parameter":
         {
             "value": "0",
             "default_value": "0",
             "documentation": "curvature computation: damping = (cell size)² * filter parameter",
-            "pattern": "184",
+            "pattern": "187",
             "pattern_description": "[Double -MAX_DOUBLE...MAX_DOUBLE (inclusive)]",
-            "actions": "184"
+            "actions": "187"
         },
         "implementation":
         {
             "value": "meltpooldg",
             "default_value": "meltpooldg",
             "documentation": "Choose the corresponding implementation of the curvature operation.",
-            "pattern": "185",
+            "pattern": "188",
             "pattern_description": "[Selection meltpooldg|adaflo ]",
-            "actions": "185"
+            "actions": "188"
         },
         "verbosity level":
         {
             "value": "-1",
             "default_value": "-1",
             "documentation": "Sets the maximum verbosity level of the console output. The maximum level with respect to the base value is decisive.",
-            "pattern": "186",
+            "pattern": "189",
             "pattern_description": "[Integer range -2147483648...2147483647 (inclusive)]",
-            "actions": "186"
+            "actions": "189"
         },
         "narrow band":
         {
@@ -1796,18 +1823,18 @@
                 "value": "false",
                 "default_value": "false",
                 "documentation": "Set this parameter to true to compute the normal vector only in the interfacial region.",
-                "pattern": "187",
+                "pattern": "190",
                 "pattern_description": "[Bool]",
-                "actions": "187"
+                "actions": "190"
             },
             "level set threshold":
             {
                 "value": "1",
                 "default_value": "1",
                 "documentation": "If narrow band is enabled to true this parameter determines the level set treshold for the narrow band.",
-                "pattern": "188",
+                "pattern": "191",
                 "pattern_description": "[Double -MAX_DOUBLE...MAX_DOUBLE (inclusive)]",
-                "actions": "188"
+                "actions": "191"
             }
         },
         "Discontinous Galerkin":
@@ -1817,9 +1844,9 @@
                 "value": "100",
                 "default_value": "100",
                 "documentation": "Set the jump penalty factor of the diffusion term",
-                "pattern": "189",
+                "pattern": "192",
                 "pattern_description": "[Double -MAX_DOUBLE...MAX_DOUBLE (inclusive)]",
-                "actions": "189"
+                "actions": "192"
             }
         },
         "predictor":
@@ -1829,18 +1856,18 @@
                 "value": "none",
                 "default_value": "none",
                 "documentation": "Choose a predictor type: none: use old value as initial guess; zero: se zeros as initial guess; linear_extrapolation: calculate the predictor by a linear combination from the two old solution vectors; least_squares_projection: least squares projection (WIP)",
-                "pattern": "190",
+                "pattern": "193",
                 "pattern_description": "[Selection none|zero|linear_extrapolation|least_squares_projection ]",
-                "actions": "190"
+                "actions": "193"
             },
             "n old solutions":
             {
                 "value": "2",
                 "default_value": "2",
                 "documentation": "Choose the number of old solution vectors considered.This parameter is only relevant for least squares projection.For all other predictors, this parameter will be set appropriately.",
-                "pattern": "191",
+                "pattern": "194",
                 "pattern_description": "[Integer]",
-                "actions": "191"
+                "actions": "194"
             }
         },
         "linear solver":
@@ -1850,63 +1877,63 @@
                 "value": "CG",
                 "default_value": "CG",
                 "documentation": "Set this parameter for choosing an iterative linear solver type.",
-                "pattern": "192",
+                "pattern": "195",
                 "pattern_description": "[Selection CG|GMRES ]",
-                "actions": "192"
+                "actions": "195"
             },
             "preconditioner type":
             {
                 "value": "Diagonal",
                 "default_value": "Diagonal",
                 "documentation": "Set this parameter for choosing a preconditioner type.",
-                "pattern": "193",
+                "pattern": "196",
                 "pattern_description": "[Selection Identity|AMG|ILU|Diagonal ]",
-                "actions": "193"
+                "actions": "196"
             },
             "max iterations":
             {
                 "value": "10000",
                 "default_value": "10000",
                 "documentation": "Set the maximum number of iterations for solving the linear system of equations.",
-                "pattern": "194",
+                "pattern": "197",
                 "pattern_description": "[Integer]",
-                "actions": "194"
+                "actions": "197"
             },
             "rel tolerance":
             {
                 "value": "1e-12",
                 "default_value": "1e-12",
                 "documentation": "Set the relative tolerance for a successful solution of the linear system of equations.",
-                "pattern": "195",
+                "pattern": "198",
                 "pattern_description": "[Double -MAX_DOUBLE...MAX_DOUBLE (inclusive)]",
-                "actions": "195"
+                "actions": "198"
             },
             "abs tolerance":
             {
                 "value": "1e-20",
                 "default_value": "1e-20",
                 "documentation": "Set the absolute tolerance for a successful solution of the linear system of equations.",
-                "pattern": "196",
+                "pattern": "199",
                 "pattern_description": "[Double -MAX_DOUBLE...MAX_DOUBLE (inclusive)]",
-                "actions": "196"
+                "actions": "199"
             },
             "do matrix free":
             {
                 "value": "true",
                 "default_value": "true",
                 "documentation": "Set this parameter if a matrix free solution procedure should be performed.",
-                "pattern": "197",
+                "pattern": "200",
                 "pattern_description": "[Bool]",
-                "actions": "197"
+                "actions": "200"
             },
             "monitor type":
             {
                 "value": "none",
                 "default_value": "none",
                 "documentation": "Set the monitor type of the linear solver.",
-                "pattern": "198",
+                "pattern": "201",
                 "pattern_description": "[Selection none|reduced|all ]",
-                "actions": "198"
+                "actions": "201"
             }
         }
     },
@@ -1917,45 +1944,45 @@
             "value": ".\/",
             "default_value": ".\/",
             "documentation": "Sets the base directory for all output.",
-            "pattern": "199",
+            "pattern": "202",
             "pattern_description": "[Anything]",
-            "actions": "199"
+            "actions": "202"
         },
         "write frequency":
         {
             "value": "1",
             "default_value": "1",
             "documentation": "Every n timestep that should be written",
-            "pattern": "200",
+            "pattern": "203",
             "pattern_description": "[Integer range -2147483648...2147483647 (inclusive)]",
-            "actions": "200"
+            "actions": "203"
         },
         "write time step size":
         {
             "value": "1.79769e+308",
             "default_value": "1.79769e+308",
             "documentation": "Write output output every given time step. If this parameter is set, the output write frequency is deactivated.",
-            "pattern": "201",
+            "pattern": "204",
             "pattern_description": "[Double -MAX_DOUBLE...MAX_DOUBLE (inclusive)]",
-            "actions": "201"
+            "actions": "204"
         },
         "output variables":
         {
             "value": "all",
             "default_value": "all",
             "documentation": "Specify variables that you request to output.",
-            "pattern": "202",
+            "pattern": "205",
             "pattern_description": "[List of <[Anything]> of length 0...4294967295 (inclusive)]",
-            "actions": "202"
+            "actions": "205"
         },
         "do user defined postprocessing":
         {
             "value": "false",
             "default_value": "false",
             "documentation": "Set this parameter to true to enable user defined postprocessing.",
-            "pattern": "203",
+            "pattern": "206",
             "pattern_description": "[Bool]",
-            "actions": "203"
+            "actions": "206"
         },
         "paraview":
         {
@@ -1964,81 +1991,81 @@
                 "value": "false",
                 "default_value": "false",
                 "documentation": "Set this parameter to true to activate paraview output.",
-                "pattern": "204",
+                "pattern": "207",
                 "pattern_description": "[Bool]",
-                "actions": "204"
+                "actions": "207"
             },
             "filename":
             {
                 "value": "solution",
                 "default_value": "solution",
                 "documentation": "Sets the base name for paraview output files.",
-                "pattern": "205",
+                "pattern": "208",
                 "pattern_description": "[Anything]",
-                "actions": "205"
+                "actions": "208"
             },
             "n digits timestep":
             {
                 "value": "4",
                 "default_value": "4",
                 "documentation": "Number of digits for the frame number of the vtu-file.",
-                "pattern": "206",
+                "pattern": "209",
                 "pattern_description": "[Integer range -2147483648...2147483647 (inclusive)]",
-                "actions": "206"
+                "actions": "209"
             },
             "print boundary id":
             {
                 "value": "false",
                 "default_value": "false",
                 "documentation": "Set this parameter to true to output a vtu-file with the boundary id.",
-                "pattern": "207",
+                "pattern": "210",
                 "pattern_description": "[Bool]",
-                "actions": "207"
+                "actions": "210"
             },
             "output subdomains":
             {
                 "value": "false",
                 "default_value": "false",
                 "documentation": "Set this parameter to true to output the subdomain ranks.",
-                "pattern": "208",
+                "pattern": "211",
                 "pattern_description": "[Bool]",
-                "actions": "208"
+                "actions": "211"
             },
             "output material id":
             {
                 "value": "false",
                 "default_value": "false",
                 "documentation": "Set to true to output the material id.",
-                "pattern": "209",
+                "pattern": "212",
                 "pattern_description": "[Bool]",
-                "actions": "209"
+                "actions": "212"
             },
             "write higher order cells":
             {
                 "value": "true",
                 "default_value": "true",
                 "documentation": "Set this parameter to false to write bi- or trilinear data only. Set this parameter to true to write higher order cell data. Note: higher order cell data can only be written for hexahedron meshes and 2 or 3 dimensions.",
-                "pattern": "210",
+                "pattern": "213",
                 "pattern_description": "[Bool]",
-                "actions": "210"
+                "actions": "213"
             },
             "n groups":
             {
                 "value": "1",
                 "default_value": "1",
                 "documentation": "Number of parallel written vtu-files.",
-                "pattern": "211",
+                "pattern": "214",
                 "pattern_description": "[Integer range -2147483648...2147483647 (inclusive)]",
-                "actions": "211"
+                "actions": "214"
             },
             "n patches":
             {
                 "value": "0",
                 "default_value": "0",
                 "documentation": "Control number of patches to enable high-order.",
-                "pattern": "212",
+                "pattern": "215",
                 "pattern_description": "[Integer range -2147483648...2147483647 (inclusive)]",
-                "actions": "212"
+                "actions": "215"
             }
         },
         "particles":
@@ -2048,18 +2075,18 @@
                 "value": "false",
                 "default_value": "false",
                 "documentation": "Set this parameter to true to activate particle paraview output.",
-                "pattern": "213",
+                "pattern": "216",
                 "pattern_description": "[Bool]",
-                "actions": "213"
+                "actions": "216"
             },
             "filename":
             {
                 "value": "particle",
                 "default_value": "particle",
                 "documentation": "Sets the base name for particle output files.",
-                "pattern": "214",
+                "pattern": "217",
                 "pattern_description": "[Anything]",
-                "actions": "214"
+                "actions": "217"
             }
         },
         "stages":
@@ -2069,27 +2096,27 @@
                 "value": "false",
                 "default_value": "false",
                 "documentation": "Write the level set on the cut cells (level_set) and on the band (level_set_band) at the beginning of each time step (stage 0: band after the extension or the redistancing, which is the initial value of the advection) and after each stage of the explicit Runge-Kutta scheme of the advection (stages 1, ..., S; the last stage is the advected level set before the update of the band, the reinitialization and the extension). The files <paraview filename>_stages_<time step>_<stage>.vtu are written to the output directory, where <time step> is the number of the time step, whose regular output is <paraview filename>_<time step>. In <paraview filename>_stages.pvd, stage s of the time step from t^n to t^n + dt is assigned the time t^n + s \/ (s + 1) dt, such that the stages are ordered between the regular outputs.",
-                "pattern": "215",
+                "pattern": "218",
                 "pattern_description": "[Bool]",
-                "actions": "215"
+                "actions": "218"
             },
             "start time":
             {
                 "value": "-1.79769e+308",
                 "default_value": "-1.79769e+308",
                 "documentation": "Only the time steps, which start at t^n >= start time, are written.",
-                "pattern": "216",
+                "pattern": "219",
                 "pattern_description": "[Double -MAX_DOUBLE...MAX_DOUBLE (inclusive)]",
-                "actions": "216"
+                "actions": "219"
             },
             "end time":
             {
                 "value": "1.79769e+308",
                 "default_value": "1.79769e+308",
                 "documentation": "Only the time steps, which start at t^n <= end time, are written.",
-                "pattern": "217",
+                "pattern": "220",
                 "pattern_description": "[Double -MAX_DOUBLE...MAX_DOUBLE (inclusive)]",
-                "actions": "217"
+                "actions": "220"
             }
         }
     },
@@ -2100,27 +2127,27 @@
             "value": "none",
             "default_value": "none",
             "documentation": "Sets the verbosity of the profiling information to be collected. If set to 'none', no profiling information is collected. If set to 'basic', only data which is cheap to collect is recorded. If set to 'detailed', also data which is expensive to collect is recorded. It is recommended to enable detailed profiling only when necessary for in-depth analysis or debugging purposes.",
-            "pattern": "218",
+            "pattern": "221",
             "pattern_description": "[Selection none|basic|detailed ]",
-            "actions": "218"
+            "actions": "221"
         },
         "write time step size":
         {
             "value": "10",
             "default_value": "10",
             "documentation": "Write profiling output every given time step size. If this parameter is set, the specified parameter for write frequency is overwritten.",
-            "pattern": "219",
+            "pattern": "222",
             "pattern_description": "[Double -MAX_DOUBLE...MAX_DOUBLE (inclusive)]",
-            "actions": "219"
+            "actions": "222"
         },
         "time type":
         {
             "value": "real",
             "default_value": "real",
             "documentation": "Choose the type of time measure to write profiling information.",
-            "pattern": "220",
+            "pattern": "223",
             "pattern_description": "[Selection real|simulation ]",
-            "actions": "220"
+            "actions": "223"
         }
     },
     "restart":
@@ -2130,63 +2157,63 @@
             "value": "-1",
             "default_value": "-1",
             "documentation": "Set this parameter to any number >= 0 to specify how many restart files should be kept. -1 means no restart save.",
-            "pattern": "221",
+            "pattern": "224",
             "pattern_description": "[Integer range -2147483648...2147483647 (inclusive)]",
-            "actions": "221"
+            "actions": "224"
         },
         "load":
         {
             "value": "-1",
             "default_value": "-1",
             "documentation": "Set this parameter to any number >= 0 to specify which restart file should be loaded. -1 means no restart load.",
-            "pattern": "222",
+            "pattern": "225",
             "pattern_description": "[Integer range -2147483648...2147483647 (inclusive)]",
-            "actions": "222"
+            "actions": "225"
         },
         "write time step size":
         {
             "value": "0",
             "default_value": "0",
             "documentation": "Write restart output every given time step size. If this parameter is set, the specified parameter for write frequency is overwritten.",
-            "pattern": "223",
+            "pattern": "226",
             "pattern_description": "[Double -MAX_DOUBLE...MAX_DOUBLE (inclusive)]",
-            "actions": "223"
+            "actions": "226"
         },
         "time type":
         {
             "value": "real",
             "default_value": "real",
             "documentation": "Choose the type of time measure to write ",
-            "pattern": "224",
+            "pattern": "227",
             "pattern_description": "[Selection real|simulation ]",
-            "actions": "224"
+            "actions": "227"
         },
         "directory":
         {
             "value": "",
             "default_value": "",
             "documentation": "Write restart directory",
-            "pattern": "225",
+            "pattern": "228",
             "pattern_description": "[Anything]",
-            "actions": "225"
+            "actions": "228"
         },
         "prefix":
         {
             "value": "restart",
             "default_value": "restart",
             "documentation": "Write restart prefix",
-            "pattern": "226",
+            "pattern": "229",
             "pattern_description": "[Anything]",
-            "actions": "226"
+            "actions": "229"
         },
         "max wall time":
         {
             "value": "0",
             "default_value": "0",
             "documentation": "Maximum wall-clock time in seconds (zero: no limit). After the first time step, at whose end the elapsed wall-clock time exceeds this value, the restart files are written and the simulation stops, such that it can be continued with 'load' = 0. Set it to the time limit of the job minus a margin for the last time step and for writing the restart files. Requires 'save' >= 0.",
-            "pattern": "227",
+            "pattern": "230",
             "pattern_description": "[Double 0...MAX_DOUBLE (inclusive)]",
-            "actions": "227"
+            "actions": "230"
         }
     }
 }

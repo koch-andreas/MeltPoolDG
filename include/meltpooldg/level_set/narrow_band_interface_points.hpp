@@ -56,7 +56,8 @@ namespace MeltPoolDG::LevelSet
    *   surface quadrature), are added as new points (insert_points(); gaps of the point set due to
    *   the stretching of the interface or after the removal of points); in 2D, the gaps between two
    *   neighboring points along the interface are first filled by the cubic Hermite interpolation
-   *   between the points (pack_interpolated_gap_points()), and with the trusted insertion, the
+   *   between the points, in 3D by the interpolation across the gap between the neighboring points
+   *   (pack_interpolated_gap_points()), and with the trusted insertion, the
    *   remaining gaps are only filled from the parts of the zero level set, which are supported by
    *   points (a new point is never more accurate than its source, and the flow can amplify its
    *   error),
@@ -206,6 +207,11 @@ namespace MeltPoolDG::LevelSet
       /// points rejected by the support check.
       unsigned int n_interpolated_points          = 0;
       unsigned int n_rejected_interpolated_points = 0;
+
+      /// Gap filling by the interpolation across the gap: number of gap points (quadrature points
+      /// of the zero level set farther than h / n from all points), which are not interpolated
+      /// (not enclosed by neighboring points or inconsistent curves).
+      unsigned int n_open_gap_points = 0;
     };
 
     /**
@@ -297,15 +303,19 @@ namespace MeltPoolDG::LevelSet
      * interface. In addition, no points are inserted in the cut cells without usable points (the
      * zero level set there is not supported by points), and no point is inserted, which would be
      * unresolved itself (a point of opposite orientation closer than the unresolved distance).
-     * @param interpolation_distance If positive (2D only), the gaps between two neighboring points
-     * along the interface (see pack_interpolated_gap_points()) closer than this value times the
-     * cell size are filled first by the interpolation between the points instead of the zero
-     * level set; the remaining gaps (e.g., at the ends of chains of points) are filled from the
-     * zero level set.
+     * @param interpolation_distance If positive, the gaps between neighboring points closer than
+     * this value times the cell size (see pack_interpolated_gap_points(); 2D: along the
+     * interface, 3D: across the gap) are filled first by the interpolation between the points
+     * instead of the zero level set; the remaining gaps (e.g., at the ends of chains of points)
+     * are filled from the zero level set.
      * @param interpolation_max_angle Maximum angle (in degrees) between the normal vectors of the
      * two neighboring points of an interpolated gap (see pack_interpolated_gap_points()).
      * @param level_set_insertion If false, no points are inserted from the zero level set (the
      * gaps are only filled by the interpolation).
+     * @param interpolation_fit If true, the gap points of the zero level set are interpolated
+     * across the gap between the neighboring points instead of the cubic Hermite interpolation
+     * between pairs of points along the interface (always in 3D, see
+     * pack_interpolated_gap_points()).
      */
     Statistics
     insert_points(const dealii::DoFHandler<dim> &dof_handler_cut,
@@ -316,7 +326,8 @@ namespace MeltPoolDG::LevelSet
                   const double                   unresolved_buffer       = -1.,
                   const double                   interpolation_distance  = 0.,
                   const double                   interpolation_max_angle = 60.,
-                  const bool                     level_set_insertion     = true);
+                  const bool                     level_set_insertion     = true,
+                  const bool                     interpolation_fit       = false);
 
     /**
      * @brief Return true, if the points have been assigned to the cells since the last seeding or
@@ -585,6 +596,28 @@ namespace MeltPoolDG::LevelSet
      * no longer contains (e.g., after a topology change). The new points are appended to @p data
      * (format of pack_surface_points()); collective.
      *
+     * Interpolation across the gap (@p fit, or always in 3D): the candidates are the quadrature
+     * points of the zero level set of @p level_set farther than $h / n$ from all points (the gaps
+     * of pack_gap_points()); only their tangential position is taken from the level set. The
+     * neighbors are the points closer than @p search_distance times the cell size with the
+     * orientation of the level set within 60 degrees of the tangent plane: the nearest one in
+     * each of 2 (2D) or 8 (3D) angular sectors of the tangent plane (the edge of the gap), first
+     * in the frame of the normal vector of the level set, then in the frame of their mean normal
+     * vector $\boldsymbol{n}_0$ (only neighbors with $\boldsymbol{n}_j \cdot \boldsymbol{n}_0
+     * > \cos\alpha_{\max}$); the angle between the normal vectors of two of them must be below
+     * @p max_angle. A candidate is only used, if it is enclosed by the sector neighbors (2D:
+     * neighbors on both sides; 3D: largest angle between their directions below 180 degrees),
+     * i.e., the interpolation does not extrapolate beyond the edge of a point set (e.g., the cap
+     * of a retracting filament). For each pair of sector neighbors on opposite sides of the
+     * candidate (angle between their directions above 120 degrees), the cubic Hermite curve
+     * between them (tangents: projections of the chord onto the tangent planes, scaled to the
+     * length of the chord) is evaluated where it passes closest to the candidate; the candidate
+     * is moved along $\boldsymbol{n}_0$ to the weighted mean height of these curve points, and its
+     * normal vector is the weighted mean of the normal vectors of the curves. In 2D, this is the
+     * cubic Hermite interpolation between the two neighbors. In 3D, the candidate is rejected, if
+     * the heights of the curves differ by more than $0.02 h$. The candidates, which are not
+     * interpolated, are counted in @p n_open_gap_points.
+     *
      * @return Number of interpolated points, which are rejected by the support check.
      */
     unsigned int
@@ -593,7 +626,9 @@ namespace MeltPoolDG::LevelSet
                                  const unsigned int             n_points_1d,
                                  const double                   search_distance,
                                  std::vector<double>           &data,
-                                 const double                   max_angle = 60.) const;
+                                 const double                   max_angle         = 60.,
+                                 const bool                     fit               = false,
+                                 unsigned int                  *n_open_gap_points = nullptr) const;
 
     /**
      * @brief Flags of the locally owned cells with DoFs of @p dof_handler, which are closer than

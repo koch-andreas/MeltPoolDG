@@ -19,31 +19,46 @@
   "time stepping": {
     "start time": 0.0,
     "end time": 3.0,
-    "time step size": 0.005
+    "time step size": 0.002
   },
   "output": {
     "directory": "output_vortex_bubble_3d",
     "do user defined postprocessing": true,
-    "write frequency": 10,
+    "write frequency": 125,
     "paraview": {
       "enable": true,
-      "filename": "solution",
-      "n patches": 1
+      "n patches": 2
     }
   },
   "narrow band": {
     "type": "semi_lagrangian",
     "reinitialization frequency": 1,
+    "level set space": "continuous",
+    "reinitialization faces": "interface_faces",
+    "level set update cfl": 0.5,
+    "level set update characteristics": "map",
+    "advected points": {
+      "gap interpolation distance": 3,
+      "gap interpolation max angle": 75,
+      "trusted insertion": true
+    },
     "continuous level set": {
-      "enable": false,
-      "sign constraints": true,
+      "enable": true,
       "linear solver": {
-        "rel tolerance": 1e-10,
-        "abs tolerance": 1e-13,
-        "max iterations": 5000
+        "solver type": "CG",
+        "preconditioner type": "Diagonal",
+        "max iterations": 2000,
+        "rel tolerance": 1e-12,
+        "abs tolerance": 1e-20,
+        "do matrix free": true
       }
     },
-    "level set space": "continuous"
+    "continuous reinitialization": {
+      "method": "geometric"
+    }
+  },
+  "curvature": {
+    "enable": true
   },
   "reinitialization": {
     "type": "elliptic",
@@ -59,7 +74,7 @@
       "intersected cells only": true,
       "penalty parameter": 10000.0,
       "nlsolve": {
-        "max nonlinear iterations": 1000,
+        "max nonlinear iterations": 50,
         "residual tolerance": 1e-05,
         "field correction tolerance": 1e-05,
         "verbosity level": 0

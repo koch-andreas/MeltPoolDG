@@ -1,0 +1,42 @@
+| t = 0.0000e+00: 98 cut cells, 623 neighbor cells                                   vortex_bubble |
+| area (phi>0): 1.4136270977e-02                                                     vortex_bubble |
+| interface length: 2.8274e-01  circularity: 9.9997e-01                              vortex_bubble |
+| area (phi>0): 1.4136270977e-02                                                      level_set_cg |
+| interface length: 2.8274e-01  circularity: 9.9997e-01                               level_set_cg |
+| rel. L2 error signed distance: 3.4221e-03  L2 error |grad phi|-1: 6.6255e-03       vortex_bubble |
+| interface error L2: 8.1671e-05  max: 3.1807e-04  rel. error measure: -1.6297e-05   vortex_bubble |
+| rel. L2 error signed distance: 3.4221e-03  L2 error |grad phi|-1: 6.6255e-03        level_set_cg |
+| interface error L2: 8.1671e-05  max: 3.1807e-04  rel. error measure: -1.6297e-05    level_set_cg |
+| rel. curvature error L2: 1.8495e-02  max: 9.8878e-02                                level_set_cg |
+| normal error L2: 5.9991e-03  max: 1.4542e-02                                        level_set_cg |
+| t = 2.0000e-01: 112 cut cells, 695 neighbor cells                                  vortex_bubble |
+| area (phi>0): 1.4176706313e-02                                                     vortex_bubble |
+| interface length: 3.0140e-01  circularity: 9.3985e-01                              vortex_bubble |
+| area (phi>0): 1.4176706313e-02                                                      level_set_cg |
+| interface length: 3.0140e-01  circularity: 9.3985e-01                               level_set_cg |
+| t = 4.0000e-01: 122 cut cells, 740 neighbor cells                                  vortex_bubble |
+| area (phi>0): 1.4225568105e-02                                                     vortex_bubble |
+| interface length: 3.1588e-01  circularity: 8.9883e-01                              vortex_bubble |
+| area (phi>0): 1.4225568105e-02                                                      level_set_cg |
+| interface length: 3.1588e-01  circularity: 8.9883e-01                               level_set_cg |
+| t = 6.0000e-01: 124 cut cells, 742 neighbor cells                                  vortex_bubble |
+| area (phi>0): 1.4252272356e-02                                                     vortex_bubble |
+| interface length: 3.1668e-01  circularity: 8.9769e-01                              vortex_bubble |
+| area (phi>0): 1.4252272356e-02                                                      level_set_cg |
+| interface length: 3.1668e-01  circularity: 8.9769e-01                               level_set_cg |
+| t = 8.0000e-01: 113 cut cells, 699 neighbor cells                                  vortex_bubble |
+| area (phi>0): 1.4081300999e-02                                                     vortex_bubble |
+| interface length: 3.0069e-01  circularity: 9.3782e-01                              vortex_bubble |
+| area (phi>0): 1.4081300999e-02                                                      level_set_cg |
+| interface length: 3.0069e-01  circularity: 9.3782e-01                               level_set_cg |
+| t = 1.0000e+00: 99 cut cells, 647 neighbor cells                                   vortex_bubble |
+| area (phi>0): 1.4134718935e-02                                                     vortex_bubble |
+| interface length: 2.8272e-01  circularity: 9.9996e-01                              vortex_bubble |
+| area (phi>0): 1.4134718935e-02                                                      level_set_cg |
+| interface length: 2.8272e-01  circularity: 9.9996e-01                               level_set_cg |
+| rel. L2 error signed distance: 4.9651e-03  L2 error |grad phi|-1: 9.9159e-03       vortex_bubble |
+| interface error L2: 8.7673e-05  max: 3.6923e-04  rel. error measure: -7.9527e-05   vortex_bubble |
+| rel. L2 error signed distance: 4.9651e-03  L2 error |grad phi|-1: 9.9159e-03        level_set_cg |
+| interface error L2: 8.7673e-05  max: 3.6923e-04  rel. error measure: -7.9527e-05    level_set_cg |
+| rel. curvature error L2: 2.6571e-02  max: 1.4166e-01                                level_set_cg |
+| normal error L2: 7.1761e-03  max: 2.6828e-02                                        level_set_cg |

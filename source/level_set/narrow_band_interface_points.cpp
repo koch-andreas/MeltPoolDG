@@ -836,7 +836,9 @@ namespace MeltPoolDG::LevelSet
     const unsigned int             n_points_1d,
     const double                   search_distance,
     std::vector<double>           &data,
-    const double                   max_angle) const
+    const double                   max_angle,
+    const bool                     fit,
+    unsigned int                  *n_open_gap_points) const
   {
     AssertThrow(max_angle > 0. and max_angle < 90.,
                 dealii::ExcMessage("The maximum angle must be between 0 and 90 degrees."));
@@ -848,7 +850,289 @@ namespace MeltPoolDG::LevelSet
     std::vector<dealii::Tensor<1, dim>> candidate_normals;
     std::vector<double>                 candidate_sizes;
 
-    if constexpr (dim == 2)
+    if (dim == 3 or (dim == 2 and fit))
+      {
+        // Local fit (2D and 3D): the candidates are the quadrature points of the zero level set,
+        // which are farther than h / n from all points (the gaps of pack_gap_points()); only
+        // their tangential position is taken from the level set. The position along the normal
+        // vector and the normal vector are taken from a quadratic height function over the
+        // tangent plane, which is fitted to the positions and normal vectors of the neighboring
+        // points (least squares). A candidate is only used, if it is enclosed by neighboring
+        // points (interpolation, no extrapolation beyond the edge of a point set).
+        std::vector<std::pair<dealii::Point<dim>, unsigned int>> indexed_points;
+        indexed_points.reserve(points.size());
+        for (unsigned int k = 0; k < points.size(); ++k)
+          indexed_points.emplace_back(points[k], k);
+        const auto point_tree = dealii::pack_rtree(indexed_points);
+
+        const dealii::hp::QCollection<1> q_collection{dealii::QGauss<1>(n_points_1d)};
+        dealii::NonMatching::DiscreteQuadratureGenerator<dim> quadrature_generator(q_collection,
+                                                                                   dof_handler,
+                                                                                   level_set);
+
+        // number of angular sectors of the tangent plane (nearest neighbor per sector), number of
+        // additional nearest neighbors and number of coefficients of the quadratic height function
+        constexpr unsigned int n_sectors = dim == 2 ? 2 : 8;
+        // neighbors within 60 degrees of the tangent plane (as in 2D)
+        const double max_normal_fraction = std::sqrt(3.) / 2.;
+        // largest difference of the heights of the Hermite curves relative to the cell size
+        constexpr double max_residual = 0.02;
+
+        std::vector<std::pair<dealii::Point<dim>, unsigned int>> nearest, neighbors;
+        std::vector<std::pair<double, unsigned int>>             candidates_by_distance;
+        unsigned int                                             n_open = 0;
+        for (const auto &cell : dof_handler.active_cell_iterators())
+          {
+            if (not cell->is_locally_owned() or cell->get_fe().n_dofs_per_cell() == 0)
+              continue;
+
+            const double h      = cell->minimum_vertex_distance();
+            const double radius = search_distance * h;
+            const double gap    = h / n_points_1d;
+
+            std::vector<double> cell_data;
+            pack_surface_points(cell,
+                                quadrature_generator,
+                                cell_data,
+                                [&](const dealii::Point<dim> &x) {
+                                  nearest.clear();
+                                  point_tree.query(boost::geometry::index::nearest(x, 1),
+                                                   std::back_inserter(nearest));
+                                  return not nearest.empty() and nearest[0].first.distance(x) > gap;
+                                });
+
+            for (std::size_t k = 0; k < cell_data.size(); k += 2 * dim)
+              {
+                dealii::Point<dim>     x0;
+                dealii::Tensor<1, dim> normal_level_set;
+                for (unsigned int d = 0; d < dim; ++d)
+                  {
+                    x0[d]               = cell_data[k + d];
+                    normal_level_set[d] = cell_data[k + dim + d];
+                  }
+
+                // neighbors within the search radius, sorted by distance
+                dealii::Point<dim> lower = x0, upper = x0;
+                for (unsigned int d = 0; d < dim; ++d)
+                  {
+                    lower[d] -= radius;
+                    upper[d] += radius;
+                  }
+                neighbors.clear();
+                point_tree.query(boost::geometry::index::intersects(
+                                   dealii::BoundingBox<dim>(std::make_pair(lower, upper))),
+                                 std::back_inserter(neighbors));
+                candidates_by_distance.clear();
+                for (const auto &[point, j] : neighbors)
+                  if (const double distance = point.distance(x0); distance < radius)
+                    candidates_by_distance.emplace_back(distance, j);
+                std::sort(candidates_by_distance.begin(), candidates_by_distance.end());
+
+                // Neighbors in the frame with the normal vector nf: the points with the
+                // orientation of the level set within 60 degrees of the tangent plane (and, if
+                // min_cos > -1, n_j . nf > min_cos), the nearest one per angular sector of the
+                // tangent plane and the nearest ones. Returns true, if the candidate is enclosed
+                // by the sector neighbors (2D: neighbors on both sides; 3D: largest angle between
+                // the directions of two consecutive sector neighbors below 180 degrees).
+                std::array<dealii::Tensor<1, dim>, (dim > 1 ? dim - 1 : 1)> t;
+                std::array<unsigned int, n_sectors>                         sector_neighbor;
+                std::vector<unsigned int>                                   selected;
+                const auto select_neighbors = [&](const dealii::Tensor<1, dim> &nf,
+                                                  const double                  min_cos) {
+                  if constexpr (dim == 2)
+                    t[0] = dealii::Tensor<1, dim>({-nf[1], nf[0]});
+                  else if constexpr (dim == 3)
+                    {
+                      dealii::Tensor<1, dim> e;
+                      e[std::abs(nf[0]) < 0.9 ? 0 : 1] = 1.;
+                      t[0]                             = e - (e * nf) * nf;
+                      t[0] /= t[0].norm();
+                      t[1] = dealii::cross_product_3d(nf, t[0]);
+                    }
+                  sector_neighbor.fill(dealii::numbers::invalid_unsigned_int);
+                  selected.clear();
+                  for (const auto &[distance, j] : candidates_by_distance)
+                    {
+                      if (normals[j] * normal_level_set <= 0. or normals[j] * nf <= min_cos)
+                        continue;
+                      const dealii::Tensor<1, dim> v = points[j] - x0;
+                      if (std::abs(v * nf) >= max_normal_fraction * distance)
+                        continue;
+                      unsigned int sector = 0;
+                      if constexpr (dim == 2)
+                        sector = v * t[0] > 0. ? 1 : 0;
+                      else if constexpr (dim == 3)
+                        {
+                          const double angle = std::atan2(v * t[1], v * t[0]) + dealii::numbers::PI;
+                          sector             = std::min(n_sectors - 1,
+                                            static_cast<unsigned int>(
+                                              angle / (2. * dealii::numbers::PI) * n_sectors));
+                        }
+                      const bool new_sector =
+                        sector_neighbor[sector] == dealii::numbers::invalid_unsigned_int;
+                      if (new_sector)
+                        {
+                          sector_neighbor[sector] = j;
+                          selected.push_back(j);
+                        }
+                    }
+
+                  std::vector<double> angles;
+                  for (const unsigned int j : sector_neighbor)
+                    if (j != dealii::numbers::invalid_unsigned_int)
+                      {
+                        const dealii::Tensor<1, dim> v = points[j] - x0;
+                        if constexpr (dim == 2)
+                          angles.push_back(v * t[0] > 0. ? 0. : dealii::numbers::PI);
+                        else if constexpr (dim == 3)
+                          angles.push_back(std::atan2(v * t[1], v * t[0]));
+                      }
+                  if constexpr (dim == 2)
+                    return angles.size() == 2;
+                  if (angles.size() < 3)
+                    return false;
+                  std::sort(angles.begin(), angles.end());
+                  double max_gap = angles.front() + 2. * dealii::numbers::PI - angles.back();
+                  for (unsigned int i = 1; i < angles.size(); ++i)
+                    max_gap = std::max(max_gap, angles[i] - angles[i - 1]);
+                  return max_gap < dealii::numbers::PI;
+                };
+
+                // (1) frame of the level set normal; (2) frame of the mean normal vector n0 of the
+                // sector neighbors (centered in the gap), neighbors within max_angle of n0, and
+                // the angle between two sector neighbors below max_angle (as for the two points
+                // of a gap of the Hermite interpolation)
+                bool                   enclosed = select_neighbors(normal_level_set, -1.);
+                dealii::Tensor<1, dim> n0;
+                if (enclosed)
+                  {
+                    for (const unsigned int j : sector_neighbor)
+                      if (j != dealii::numbers::invalid_unsigned_int)
+                        n0 += normals[j];
+                    enclosed = n0.norm() > 0.;
+                  }
+                if (enclosed)
+                  {
+                    n0 /= n0.norm();
+                    enclosed = select_neighbors(n0, min_cosine);
+                  }
+                if (enclosed)
+                  for (const unsigned int i : sector_neighbor)
+                    for (const unsigned int j : sector_neighbor)
+                      if (i != dealii::numbers::invalid_unsigned_int and
+                          j != dealii::numbers::invalid_unsigned_int and
+                          normals[i] * normals[j] <= min_cosine)
+                        enclosed = false;
+                if (not enclosed)
+                  {
+                    ++n_open;
+                    continue;
+                  }
+
+                // Hermite interpolation across the gap: for each pair (i, j) of sector neighbors
+                // on opposite sides of the candidate (angle between their directions in the
+                // tangent plane above 120 degrees; 2D: the two neighbors), the cubic Hermite curve
+                // between x_i and x_j with the tangents L tau_i and L tau_j (projections of the
+                // chord onto the tangent planes of the points, |x_j - x_i| = L) is evaluated at
+                // the parameter, at which it passes closest to the candidate in the tangent plane
+                // of n0. The new point is the candidate moved along n0 to the weighted mean height
+                // of these curve points (weights 1 / (d + h / 10)^2 with the tangential distance
+                // d of the curve point from the candidate; 2D: d = 0), its normal vector the
+                // weighted mean of the normal vectors of the curves (normal vectors of the points
+                // interpolated linearly and orthogonalized to the curve). The candidate is
+                // rejected, if the heights differ by more than max_residual h.
+                const auto tangential = [&](const dealii::Tensor<1, dim> &v) {
+                  return v - (v * n0) * n0;
+                };
+                double                 sum_weights = 0., sum_heights = 0.;
+                dealii::Tensor<1, dim> sum_normals;
+                double                 min_height = std::numeric_limits<double>::max();
+                double                 max_height = std::numeric_limits<double>::lowest();
+                for (unsigned int a = 0; a < n_sectors; ++a)
+                  for (unsigned int b = a + 1; b < n_sectors; ++b)
+                    {
+                      const unsigned int i = sector_neighbor[a], j = sector_neighbor[b];
+                      if (i == dealii::numbers::invalid_unsigned_int or
+                          j == dealii::numbers::invalid_unsigned_int)
+                        continue;
+                      const dealii::Tensor<1, dim> di = tangential(points[i] - x0),
+                                                   dj = tangential(points[j] - x0);
+                      if (di * dj > -0.5 * di.norm() * dj.norm())
+                        continue;
+
+                      const dealii::Tensor<1, dim> chord = points[j] - points[i];
+                      const double                 L     = chord.norm();
+                      dealii::Tensor<1, dim> tau_i = chord - (chord * normals[i]) * normals[i];
+                      dealii::Tensor<1, dim> tau_j = chord - (chord * normals[j]) * normals[j];
+                      if (tau_i.norm() == 0. or tau_j.norm() == 0.)
+                        continue;
+                      const dealii::Tensor<1, dim> m_i   = L / tau_i.norm() * tau_i;
+                      const dealii::Tensor<1, dim> m_j   = L / tau_j.norm() * tau_j;
+                      const auto                   curve = [&](const double s) {
+                        const double s2 = s * s, s3 = s2 * s;
+                        return points[i] * (2. * s3 - 3. * s2 + 1.) + m_i * (s3 - 2. * s2 + s) +
+                               points[j] * (-2. * s3 + 3. * s2) + m_j * (s3 - s2);
+                      };
+                      const auto derivative = [&](const double s) {
+                        const double s2 = s * s;
+                        return points[i] * (6. * s2 - 6. * s) + m_i * (3. * s2 - 4. * s + 1.) +
+                               points[j] * (-6. * s2 + 6. * s) + m_j * (3. * s2 - 2. * s);
+                      };
+
+                      // parameter of the smallest tangential distance to the candidate: sampling
+                      // and Newton's method for (d/ds) |P (c(s) - x0)|^2 / 2 = 0
+                      double s = 0.5, best = std::numeric_limits<double>::max();
+                      for (unsigned int q = 1; q < 32; ++q)
+                        if (const double d = tangential(curve(q / 32.) - x0).norm_square();
+                            d < best)
+                          {
+                            best = d;
+                            s    = q / 32.;
+                          }
+                      for (unsigned int it = 0; it < 8; ++it)
+                        {
+                          const dealii::Tensor<1, dim> r  = tangential(curve(s) - x0);
+                          const dealii::Tensor<1, dim> dc = tangential(derivative(s));
+                          if (dc.norm_square() == 0.)
+                            break;
+                          s = std::clamp(s - (r * dc) / dc.norm_square(), 0., 1.);
+                        }
+                      const dealii::Point<dim>     c        = curve(s);
+                      const double                 distance = tangential(c - x0).norm();
+                      const double                 height   = (c - x0) * n0;
+                      const dealii::Tensor<1, dim> tangent  = derivative(s) / derivative(s).norm();
+                      dealii::Tensor<1, dim>       normal = (1. - s) * normals[i] + s * normals[j];
+                      normal -= (normal * tangent) * tangent;
+                      if (normal.norm() == 0.)
+                        continue;
+                      normal /= normal.norm();
+
+                      const double weight =
+                        1. / dealii::Utilities::fixed_power<2>(distance / h + 0.1);
+                      sum_weights += weight;
+                      sum_heights += weight * height;
+                      sum_normals += weight * normal;
+                      min_height = std::min(min_height, height);
+                      max_height = std::max(max_height, height);
+                    }
+                if (sum_weights == 0. or max_height - min_height > max_residual * h or
+                    sum_normals.norm() == 0.)
+                  {
+                    ++n_open;
+                    continue;
+                  }
+
+                const dealii::Point<dim> x = x0 + (sum_heights / sum_weights) * n0;
+                dealii::Tensor<1, dim>   n = sum_normals / sum_normals.norm();
+                candidates.push_back(x);
+                candidate_normals.push_back(n);
+                candidate_sizes.push_back(h);
+              }
+          }
+        if (n_open_gap_points != nullptr)
+          *n_open_gap_points = n_open;
+      }
+    else if constexpr (dim == 2)
       {
         std::vector<std::pair<dealii::Point<dim>, unsigned int>> indexed_points;
         indexed_points.reserve(points.size());
@@ -1728,7 +2012,8 @@ namespace MeltPoolDG::LevelSet
     const double                   unresolved_buffer,
     const double                   interpolation_distance,
     const double                   interpolation_max_angle,
-    const bool                     level_set_insertion)
+    const bool                     level_set_insertion,
+    const bool                     interpolation_fit)
   {
     Assert(located, dealii::ExcMessage("The points are not assigned to the cells."));
     AssertThrow(interpolation_distance < ghost_distance,
@@ -1767,17 +2052,22 @@ namespace MeltPoolDG::LevelSet
       // set (remaining gaps)
       std::vector<double> interpolated_points;
       unsigned int        n_rejected_interpolated = 0;
+      unsigned int        n_open_gap_points       = 0;
       if (interpolation_distance > 0.)
         n_rejected_interpolated = pack_interpolated_gap_points(dof_handler_cut,
                                                                level_set,
                                                                n_points_1d,
                                                                interpolation_distance,
                                                                interpolated_points,
-                                                               interpolation_max_angle);
+                                                               interpolation_max_angle,
+                                                               interpolation_fit,
+                                                               &n_open_gap_points);
       last_statistics.n_interpolated_points = dealii::Utilities::MPI::sum(
         static_cast<unsigned int>(interpolated_points.size() / (2 * dim)), mpi_comm);
       last_statistics.n_rejected_interpolated_points =
         dealii::Utilities::MPI::sum(n_rejected_interpolated, mpi_comm);
+      last_statistics.n_open_gap_points = dealii::Utilities::MPI::sum(n_open_gap_points, mpi_comm);
+
 
       if (level_set_insertion)
         pack_gap_points(dof_handler_cut,
@@ -1945,6 +2235,8 @@ namespace MeltPoolDG::LevelSet
     if (statistics.n_interpolated_points + statistics.n_rejected_interpolated_points > 0)
       str << ", " << statistics.n_interpolated_points << " interpolated ("
           << statistics.n_rejected_interpolated_points << " rejected)";
+    if (statistics.n_open_gap_points > 0)
+      str << ", " << statistics.n_open_gap_points << " gap points not interpolated";
     Journal::print_line(pcout, str.str(), "narrow_band");
   }
 
