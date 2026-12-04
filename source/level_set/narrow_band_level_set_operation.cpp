@@ -1157,8 +1157,7 @@ namespace MeltPoolDG::LevelSet
                                                                         -1.,
                                         points_data.gap_interpolation_distance,
                                         points_data.gap_interpolation_max_angle,
-                                        points_data.level_set_insertion,
-                                        points_data.gap_interpolation_fit);
+                                        points_data.level_set_insertion);
         last_reinitialization_failed = false;
         untrusted_cells.clear();
       }

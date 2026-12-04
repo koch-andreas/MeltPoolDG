@@ -595,27 +595,18 @@ namespace MeltPoolDG::LevelSet
       /// filled in a later update (by the gap interpolation or from the level set).
       bool trusted_insertion = true;
 
-      /// Gap filling by interpolation (2D): gaps between two neighboring points along the
-      /// interface, which are closer than this value times the cell size, are filled by the cubic
-      /// Hermite interpolation between the points (positions and normal vectors) instead of the
-      /// zero level set; the remaining gaps are filled from the zero level set (zero: no
-      /// interpolation). In 3D (or with gap_interpolation_fit), the gaps are filled by the
-      /// interpolation across the gap between the neighbors closer than this value times the cell
-      /// size. The ghost distance of the points is at least this value plus one cell.
+      /// Gap filling by interpolation (2D and 3D): gaps between two neighboring points (mutual
+      /// nearest points of the same orientation in angular sectors of their tangent planes), which
+      /// are closer than this value times the cell size, are filled by the cubic Hermite
+      /// interpolation between the points (positions and normal vectors) instead of the zero
+      /// level set; the remaining gaps are filled from the zero level set (zero: no
+      /// interpolation). The ghost distance of the points is at least this value plus one cell.
       number gap_interpolation_distance = 3.;
 
       /// Maximum angle (in degrees, between 0 and 90) between the normal vectors of the two
       /// neighboring points of a gap filled by interpolation; gaps in more strongly curved parts
       /// are filled from the zero level set.
       number gap_interpolation_max_angle = 75.;
-
-      /// Gap filling by the interpolation across the gap instead of the cubic Hermite
-      /// interpolation along chains of points (2D; in 3D, always used): the quadrature points of
-      /// the zero level set farther than h / n from all points are moved along the normal vector
-      /// onto the cubic Hermite curves between the neighboring points on opposite sides, if they
-      /// are enclosed by neighbors within 'gap interpolation distance' h (see
-      /// NarrowBandInterfacePoints::pack_interpolated_gap_points()).
-      bool gap_interpolation_fit = false;
 
       /// Insertion of new points from the zero level set into the gaps, which the gap
       /// interpolation does not fill (ends of chains of points, parts of the interface without

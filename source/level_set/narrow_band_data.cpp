@@ -640,16 +640,15 @@ namespace MeltPoolDG::LevelSet
         prm.add_parameter(
           "gap interpolation distance",
           advected_points.gap_interpolation_distance,
-          "Gap filling by interpolation (2D): gaps between two neighboring points along the "
-          "interface (mutual nearest points of the same orientation, see 'gap interpolation max "
-          "angle', within 60 degrees of the tangent), which are closer than this value times the cell size, are filled by the "
-          "cubic Hermite interpolation between the points (positions and normal vectors) instead "
-          "of the zero level set; an interpolated point is only inserted, if it is supported by "
-          "the level set (|phi| <= 'support tolerance' h, phi increasing along the normal vector). "
-          "The remaining gaps (e.g., at the ends of chains of points) are filled from the zero "
-          "level set (see 'trusted insertion'). In 3D (or with 'gap interpolation fit'), the gaps "
-          "are filled by the interpolation across the gap between the neighbors closer than this "
-          "value times the cell size. Zero: no interpolation.",
+          "Gap filling by interpolation (2D and 3D): gaps between two neighboring points (mutual "
+          "nearest points of the same orientation, see 'gap interpolation max angle', within 60 "
+          "degrees of the tangent plane in angular sectors of the tangent plane: 2 in 2D, 8 in "
+          "3D), which are closer than this value times the cell size, are filled by the cubic "
+          "Hermite interpolation between the points (positions and normal vectors) instead of the "
+          "zero level set; an interpolated point is only inserted, if it is supported by the level "
+          "set (|phi| <= 'support tolerance' h, phi increasing along the normal vector). The "
+          "remaining gaps (e.g., at the ends of chains of points) are filled from the zero level "
+          "set (see 'trusted insertion'). Zero: no interpolation.",
           dealii::Patterns::Double(0.0));
         prm.add_parameter(
           "gap interpolation max angle",
@@ -658,16 +657,6 @@ namespace MeltPoolDG::LevelSet
           "neighboring points of a gap filled by interpolation (see 'gap interpolation "
           "distance'); gaps in more strongly curved parts are filled from the zero level set.",
           dealii::Patterns::Double(0.0, 90.0));
-        prm.add_parameter(
-          "gap interpolation fit",
-          advected_points.gap_interpolation_fit,
-          "Fill the gaps by the interpolation across the gap instead of the cubic Hermite "
-          "interpolation along chains of points (2D; in 3D, always used): the quadrature points of "
-          "the zero level set farther than h / n from all points are moved along the normal vector "
-          "onto the cubic Hermite curves between neighboring points on opposite sides (same "
-          "orientation, see 'gap interpolation max angle', closer than 'gap interpolation "
-          "distance' h), if they are enclosed by these neighbors (no extrapolation beyond the edge "
-          "of a point set).");
         prm.add_parameter(
           "level set insertion",
           advected_points.level_set_insertion,
