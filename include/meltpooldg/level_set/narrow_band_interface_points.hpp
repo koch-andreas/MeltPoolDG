@@ -102,17 +102,7 @@ namespace MeltPoolDG::LevelSet
    *   $\delta$), i.e., the point lies in the other phase or at a part of the phase thinner than
    *   about $\delta$, or (b) if a point of a different orientation is closer than the sum of the
    *   approaches and each of them lies on the inner side of the other one (face to face, i.e., the
-   *   part of the phase between them has vanished within the time step). In addition, a point is
-   *   removed, if it has crossed a line of converging characteristics within the time step,
-   *   i.e., if the velocity changes along its path by
-   *   $\Delta = \boldsymbol{u}(\boldsymbol{x}^n, t^n) -
-   *   \boldsymbol{u}(\boldsymbol{x}^{n+1}, t^{n+1})$, and the velocity at
-   *   $\boldsymbol{x}^{n+1} - \Delta t\, \Delta$ differs from the velocity at the new position
-   *   by more than $|\Delta| / 2$ (the point has passed a jump of the velocity, which pushes it
-   *   back; impossible for a Lipschitz-continuous velocity with
-   *   $\Delta t |\nabla \boldsymbol{u}| < 1/2$; independent of a superposed uniform
-   *   translation), e.g., the points of the two sides of a tip, which are squeezed together
-   *   tangentially.
+   *   part of the phase between them has vanished within the time step).
    * The reinitialization then enforces $\phi_h = 0$ weakly at the points
    * (get_surface_quadrature()) instead of at the zero level set of the advected level set in the
    * cut cells containing usable points (see below). The cut cells are still determined from the
@@ -523,8 +513,8 @@ namespace MeltPoolDG::LevelSet
     /**
      * @brief Hand over the owned points to the processes owning the cells of the band containing
      * them (collective). Points outside of the cells of the band of all processes are removed.
-     * The per-point data of the merge rule (approach, convergence, crossed) is handed over with
-     * the points. Afterwards, the owned points are sorted by their ids.
+     * The per-point data of the topology rules (approaches and convergence ratios) is handed over
+     * with the points. Afterwards, the owned points are sorted by their ids.
      */
     void
     migrate(const dealii::DoFHandler<dim> &dof_handler_band);
@@ -746,10 +736,6 @@ namespace MeltPoolDG::LevelSet
     /// convergence ratio (break-up rule, computed in advect(), empty after the seeding).
     std::vector<double> inner_approach;
     std::vector<double> inner_convergence;
-
-    /// Points, which have crossed a line of converging characteristics within the last time step
-    /// (break-up rule, computed in advect(), empty after the seeding).
-    std::vector<bool> crossed;
 
     /// The points are assigned to the cells.
     bool located = false;

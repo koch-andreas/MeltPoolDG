@@ -3904,10 +3904,9 @@ namespace MeltPoolDG::LevelSet
     // The merge rule is invariant under a superposed uniform velocity V, here along the plane of
     // the collision (V = -/+ e_y, the jump of the velocity stays aligned with the mesh as without
     // V): the candidates are selected by the ratio of the normal velocity difference and the
-    // magnitude of the velocity difference, and the crossing test compares velocity differences.
-    // With the former conditions (ratio of the normal velocity difference and the speed,
-    // velocities of opposite direction at the old and the new position), no point is a
-    // candidate for |V| > 0.97, and the spurious parts of the interface remain (observed relative
+    // magnitude of the velocity difference. With the former condition (ratio of the normal
+    // velocity difference and the speed), no point is a candidate for |V| > 0.97, and the
+    // spurious parts of the interface remain (observed relative
     // length error 3.2e-2 for V = e_y). The errors are about the same as without V (observed:
     // -3.5e-3 and -2.5e-3, without V: -4.4e-3). Note: the break-up test (BreakupCircles2D) is
     // not suited for this check, since its error depends on the position of the configuration

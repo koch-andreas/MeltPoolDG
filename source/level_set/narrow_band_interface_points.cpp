@@ -368,7 +368,6 @@ namespace MeltPoolDG::LevelSet
     permute(convergence);
     permute(inner_approach);
     permute(inner_convergence);
-    permute(crossed);
   }
 
   template <int dim, typename number>
@@ -381,7 +380,7 @@ namespace MeltPoolDG::LevelSet
 
     const bool with_rules = approach.size() == n_owned and convergence.size() == n_owned and
                             inner_approach.size() == n_owned and
-                            inner_convergence.size() == n_owned and crossed.size() == n_owned;
+                            inner_convergence.size() == n_owned;
 
     // cells of the owned points (locally owned or ghost cells): points in the cells of other
     // processes are sent to their owners; points outside of the locally owned and ghost cells
@@ -431,7 +430,6 @@ namespace MeltPoolDG::LevelSet
                 data.push_back(convergence[k]);
                 data.push_back(inner_approach[k]);
                 data.push_back(inner_convergence[k]);
-                data.push_back(crossed[k] ? 1. : 0.);
               }
           }
       }
@@ -450,7 +448,6 @@ namespace MeltPoolDG::LevelSet
               convergence[n_kept]       = convergence[k];
               inner_approach[n_kept]    = inner_approach[k];
               inner_convergence[n_kept] = inner_convergence[k];
-              crossed[n_kept]           = crossed[k];
             }
           ++n_kept;
         }
@@ -464,17 +461,16 @@ namespace MeltPoolDG::LevelSet
           convergence.resize(n);
           inner_approach.resize(n);
           inner_convergence.resize(n);
-          crossed.resize(n);
         }
     };
     resize(n_kept);
 
     // received points: kept, if they lie in a locally owned cell of the band
-    const unsigned int                  entries = 2 * dim + 3 + (with_rules ? 5 : 0);
+    const unsigned int                  entries = 2 * dim + 3 + (with_rules ? 4 : 0);
     std::vector<dealii::Point<dim>>     received_points;
     std::vector<dealii::Tensor<1, dim>> received_normals;
     std::vector<Id>                     received_ids;
-    std::vector<std::array<double, 5>>  received_rules;
+    std::vector<std::array<double, 4>>  received_rules;
     for (const auto &[rank, data] : dealii::Utilities::MPI::some_to_some(mpi_comm, send_data))
       {
         AssertDimension(data.size() % entries, 0);
@@ -489,7 +485,7 @@ namespace MeltPoolDG::LevelSet
               normal[d] = data[k++];
             for (auto &i : id)
               i = static_cast<unsigned int>(data[k++]);
-            std::array<double, 5> rules{};
+            std::array<double, 4> rules{};
             if (with_rules)
               for (auto &value : rules)
                 value = data[k++];
@@ -513,7 +509,6 @@ namespace MeltPoolDG::LevelSet
               convergence.push_back(received_rules[k][1]);
               inner_approach.push_back(received_rules[k][2]);
               inner_convergence.push_back(received_rules[k][3]);
-              crossed.push_back(received_rules[k][4] > 0.5);
             }
         }
     n_owned = points.size();
@@ -714,7 +709,6 @@ namespace MeltPoolDG::LevelSet
     convergence.clear();
     inner_approach.clear();
     inner_convergence.clear();
-    crossed.clear();
     points_of_cell.clear();
     is_unresolved.clear();
     located = false;
@@ -1201,7 +1195,6 @@ namespace MeltPoolDG::LevelSet
     convergence.clear();
     inner_approach.clear();
     inner_convergence.clear();
-    crossed.clear();
     points_of_cell.clear();
     is_unresolved.clear();
     located = false;
@@ -1251,8 +1244,7 @@ namespace MeltPoolDG::LevelSet
     approach.clear();
     inner_approach.clear();
     clear_ghosts();
-    const number                          h          = time_step;
-    const std::vector<dealii::Point<dim>> old_points = points;
+    const number h = time_step;
     for (unsigned int k = 0; k < n_owned; ++k)
       {
         const dealii::Point<dim>     x = points[k];
@@ -1283,43 +1275,8 @@ namespace MeltPoolDG::LevelSet
     convergence.assign(n_owned, 0.);
     inner_approach.assign(n_owned, 0.);
     inner_convergence.assign(n_owned, 0.);
-    crossed.assign(n_owned, false);
     if (merge_distance > 0.)
       {
-        // points, which have crossed a line of converging characteristics within the time step:
-        // the velocity along the path of a point changes by Delta = u(x^n, t^n) -
-        // u(x^{n+1}, t^{n+1}), and the velocity field already changes by more than |Delta| / 2
-        // within the distance dt |Delta| from the new position in the direction -Delta, i.e., the
-        // point has passed a jump of the velocity, which pushes it back (e.g., the points of the
-        // two sides of a tip, which are squeezed together tangentially, cf. the pair test for the
-        // normal collisions). For a Lipschitz-continuous velocity with dt |grad u| < 1/2, the
-        // velocity changes by less than |Delta| / 2 over this distance, i.e., the test never
-        // applies. The test only uses differences of velocities and is invariant under a
-        // superposed uniform translation (in contrast to the condition u(x^n) . u(x^{n+1}) < 0).
-        std::vector<dealii::Tensor<1, dim>> u_old(n_owned);
-        velocity.set_time(time);
-        for (unsigned int k = 0; k < n_owned; ++k)
-          for (unsigned int d = 0; d < dim; ++d)
-            u_old[k][d] = velocity.value(old_points[k], d);
-
-        velocity.set_time(time + h);
-        for (unsigned int k = 0; k < n_owned; ++k)
-          {
-            dealii::Tensor<1, dim> u_new;
-            for (unsigned int d = 0; d < dim; ++d)
-              u_new[d] = velocity.value(points[k], d);
-            const dealii::Tensor<1, dim> change = u_old[k] - u_new;
-            const double                 jump   = change.norm();
-            if (not(jump > 1e-12 * std::max(u_old[k].norm(), u_new.norm())))
-              continue;
-
-            const dealii::Point<dim> probe = points[k] - h * change;
-            dealii::Tensor<1, dim>   u_probe;
-            for (unsigned int d = 0; d < dim; ++d)
-              u_probe[d] = velocity.value(probe, d);
-            crossed[k] = (u_probe - u_new).norm() > 0.5 * jump;
-          }
-
         velocity.set_time(time + h);
         for (unsigned int k = 0; k < n_owned; ++k)
           {
@@ -1463,11 +1420,7 @@ namespace MeltPoolDG::LevelSet
     const std::array<Side, 2> sides{
       {Side{1., &approach, &convergence}, Side{-1., &inner_approach, &inner_convergence}}};
 
-    // points, which have crossed a line of converging characteristics (see advect())
     std::vector<bool> is_collided(n_owned, false);
-    if (crossed.size() == n_owned)
-      for (unsigned int k = 0; k < n_owned; ++k)
-        is_collided[k] = status[k] == 1 and crossed[k];
 
     for (const Side &side : sides)
       {
@@ -1678,7 +1631,6 @@ namespace MeltPoolDG::LevelSet
       convergence.clear();
       inner_approach.clear();
       inner_convergence.clear();
-      crossed.clear();
       statistics.n_unsupported_points =
         dealii::Utilities::MPI::sum(statistics.n_unsupported_points, mpi_comm);
       statistics.n_collided_points =
