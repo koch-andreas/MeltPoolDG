@@ -24,6 +24,7 @@
 #include <meltpooldg/level_set/narrow_band_closest_point_tools.hpp>
 #include <meltpooldg/level_set/narrow_band_continuous_reinitialization.hpp>
 #include <meltpooldg/level_set/narrow_band_interface_search.hpp>
+#include <meltpooldg/level_set/narrow_band_utilities.hpp>
 
 #include <algorithm>
 #include <array>
@@ -65,176 +66,6 @@ namespace MeltPoolDG::LevelSet
       return gradient_norm > 1. ? 1. / gradient_norm : 2. - gradient_norm;
     }
 
-    /**
-     * Binomial coefficient.
-     */
-    inline double
-    binomial(const unsigned int n, const unsigned int k)
-    {
-      double value = 1.;
-      for (unsigned int i = 1; i <= k; ++i)
-        value = value * (n - k + i) / i;
-      return value;
-    }
-
-    /**
-     * Data of a face of the reference cell for the closed-interface correction.
-     */
-    struct FaceData
-    {
-      /// Cell DoFs on the face.
-      std::vector<unsigned int> dofs;
-
-      /// Bernstein coefficients of the restriction to the face from the values at the face DoFs
-      /// (inverse of the matrix of the tensor-product Bernstein polynomials at the support
-      /// points of the face). The coefficient of the multi-index (k_0, ..., k_{d-2}) has the index
-      /// sum_e k_e (p+1)^e.
-      dealii::FullMatrix<double> bernstein_coefficients;
-    };
-
-    /**
-     * Face data of the 2 dim faces of the reference cell for the element FE_Q(p): the face of
-     * number f lies at x_{f/2} = f%2, its coordinates are the other coordinates of the cell.
-     */
-    template <int dim>
-    std::vector<FaceData>
-    create_face_data(const dealii::FE_Q<dim> &fe)
-    {
-      const unsigned int p              = fe.degree;
-      const auto        &support_points = fe.get_unit_support_points();
-      constexpr double   tolerance      = 1e-10;
-
-      std::vector<FaceData> face_data(2 * dim);
-      for (unsigned int f = 0; f < 2 * dim; ++f)
-        {
-          const unsigned int direction = f / 2;
-          const double       side      = f % 2;
-          FaceData          &data      = face_data[f];
-
-          // DoFs on the face and their face coordinates
-          std::vector<std::vector<double>> coordinates;
-          for (unsigned int i = 0; i < support_points.size(); ++i)
-            if (std::abs(support_points[i][direction] - side) < tolerance)
-              {
-                data.dofs.push_back(i);
-                std::vector<double> xi;
-                for (unsigned int d = 0; d < dim; ++d)
-                  if (d != direction)
-                    xi.push_back(support_points[i][d]);
-                coordinates.push_back(xi);
-              }
-          const unsigned int n_face_dofs = data.dofs.size();
-          AssertDimension(n_face_dofs, dealii::Utilities::pow(p + 1, dim - 1));
-
-          // matrix of the tensor-product Bernstein polynomials
-          // B_k(xi) = prod_e binom(p, k_e) xi_e^k_e (1 - xi_e)^(p - k_e) at the face DoFs
-          dealii::FullMatrix<double> bernstein(n_face_dofs, n_face_dofs);
-          for (unsigned int j = 0; j < n_face_dofs; ++j)
-            for (unsigned int k = 0; k < n_face_dofs; ++k)
-              {
-                double       value = 1.;
-                unsigned int index = k;
-                for (unsigned int e = 0; e + 1 < dim; ++e, index /= p + 1)
-                  {
-                    const unsigned int k_e  = index % (p + 1);
-                    const double       xi_e = coordinates[j][e];
-                    value *= binomial(p, k_e) * std::pow(xi_e, k_e) * std::pow(1. - xi_e, p - k_e);
-                  }
-                bernstein(j, k) = value;
-              }
-          data.bernstein_coefficients = bernstein;
-          data.bernstein_coefficients.gauss_jordan();
-        }
-
-      return face_data;
-    }
-
-    /**
-     * Minimum of the tensor-product Bernstein polynomial of degree @p p in @p n_directions
-     * variables on [0,1]^n_directions with the coefficients @p coefficients by branch and bound:
-     * the polynomial on a patch is a convex combination of its coefficients, i.e., the minimum
-     * coefficient is a lower bound and the corner coefficients are values of the polynomial. A
-     * patch is discarded, if its lower bound is positive or not below the smallest value found
-     * so far (@p upper); otherwise, it is subdivided at the midpoints (de Casteljau algorithm) up
-     * to the depth @p max_depth. Returns the smallest lower bound of the remaining patches of the
-     * maximum depth (+infinity if the polynomial is positive or all patches are discarded);
-     * @p upper is the smallest value found, i.e., the minimum of the polynomial is the minimum of
-     * the returned bound and @p upper up to the error of the bound.
-     */
-    double
-    bernstein_minimum_bound(const std::vector<double> &coefficients,
-                            const unsigned int         p,
-                            const unsigned int         n_directions,
-                            const unsigned int         depth,
-                            const unsigned int         max_depth,
-                            double                    &upper)
-    {
-      const double min_coefficient = *std::min_element(coefficients.begin(), coefficients.end());
-      if (min_coefficient > 0. or min_coefficient >= upper)
-        return std::numeric_limits<double>::infinity();
-
-      // values at the corners of the patch (indices with k_e in {0, p} for all directions)
-      for (unsigned int corner = 0; corner < (1u << n_directions); ++corner)
-        {
-          unsigned int index = 0;
-          for (unsigned int e = 0, stride = 1; e < n_directions; ++e, stride *= p + 1)
-            if (corner & (1u << e))
-              index += p * stride;
-          upper = std::min(upper, coefficients[index]);
-        }
-
-      if (depth == max_depth or n_directions == 0)
-        return min_coefficient;
-
-      // subdivision at the midpoint in all directions: 2^n_directions children
-      std::vector<std::vector<double>> patches{coefficients};
-      std::vector<double>              line(p + 1), left(p + 1), right(p + 1);
-      for (unsigned int e = 0, stride = 1; e < n_directions; ++e, stride *= p + 1)
-        {
-          std::vector<std::vector<double>> split;
-          for (const auto &patch : patches)
-            {
-              std::vector<double> lower(patch.size()), higher(patch.size());
-              for (unsigned int start = 0; start < patch.size(); ++start)
-                {
-                  // first index of a line in direction e
-                  if ((start / stride) % (p + 1) != 0)
-                    continue;
-                  for (unsigned int i = 0; i <= p; ++i)
-                    line[i] = patch[start + i * stride];
-                  left[0]  = line[0];
-                  right[p] = line[p];
-                  for (unsigned int r = 1; r <= p; ++r)
-                    {
-                      for (unsigned int i = 0; i + r <= p; ++i)
-                        line[i] = 0.5 * (line[i] + line[i + 1]);
-                      left[r]      = line[0];
-                      right[p - r] = line[p - r];
-                    }
-                  for (unsigned int i = 0; i <= p; ++i)
-                    {
-                      lower[start + i * stride]  = left[i];
-                      higher[start + i * stride] = right[i];
-                    }
-                }
-              split.push_back(std::move(lower));
-              split.push_back(std::move(higher));
-            }
-          patches = std::move(split);
-        }
-
-      // children in the order of their lower bounds (the most promising first)
-      std::sort(patches.begin(), patches.end(), [](const auto &a, const auto &b) {
-        return *std::min_element(a.begin(), a.end()) < *std::min_element(b.begin(), b.end());
-      });
-
-      double bound = std::numeric_limits<double>::infinity();
-      for (const auto &patch : patches)
-        bound =
-          std::min(bound,
-                   bernstein_minimum_bound(patch, p, n_directions, depth + 1, max_depth, upper));
-      return bound;
-    }
   } // namespace
 
   template <int dim, typename number>
@@ -1317,7 +1148,7 @@ namespace MeltPoolDG::LevelSet
     const MPI_Comm     mpi_comm  = dof_handler.get_mpi_communicator();
     const unsigned int n_dofs    = fe.n_dofs_per_cell();
     const unsigned int p         = fe.degree;
-    const auto         face_data = create_face_data<dim>(fe);
+    const auto         face_data = NarrowBand::create_bernstein_face_data<dim>(fe);
 
     // maximum depth of the subdivision of the Bernstein test (faces: 1D in 2D, 2D in 3D) and
     // tolerance of the minimum relative to the cell size, below which a face is lifted: the
@@ -1370,7 +1201,7 @@ namespace MeltPoolDG::LevelSet
     dealii::Vector<double> face_values, coefficients;
     std::vector<double>    signed_coefficients;
     const auto             minimum_bound = [&](const BoundaryFace &face) {
-      const FaceData &data = face_data[face.face_no];
+      const NarrowBand::BernsteinFaceData &data = face_data[face.face_no];
       face_values.reinit(data.dofs.size());
       coefficients.reinit(data.dofs.size());
       for (unsigned int j = 0; j < data.dofs.size(); ++j)
@@ -1380,7 +1211,8 @@ namespace MeltPoolDG::LevelSet
       for (unsigned int k = 0; k < coefficients.size(); ++k)
         signed_coefficients[k] = face.sign * coefficients[k];
       double upper = std::numeric_limits<double>::infinity();
-      double bound = bernstein_minimum_bound(signed_coefficients, p, dim - 1, 0, max_depth, upper);
+      double bound =
+        NarrowBand::bernstein_minimum_bound(signed_coefficients, p, dim - 1, 0, max_depth, upper);
       // patches discarded by the bound are not below the smallest value found
       if (upper <= 0.)
         bound = std::min(bound, upper);
@@ -1460,7 +1292,7 @@ namespace MeltPoolDG::LevelSet
     AssertDimension(cell_signs.size(), dof_handler.get_triangulation().n_active_cells());
 
     const unsigned int p         = fe.degree;
-    const auto         face_data = create_face_data<dim>(fe);
+    const auto         face_data = NarrowBand::create_bernstein_face_data<dim>(fe);
     constexpr double   tolerance = 1e-6;
 
     std::vector<dealii::CellId>                  cells;
@@ -1487,7 +1319,7 @@ namespace MeltPoolDG::LevelSet
             if (sign == 0)
               continue;
 
-            const FaceData &data = face_data[f];
+            const NarrowBand::BernsteinFaceData &data = face_data[f];
             face_values.reinit(data.dofs.size());
             coefficients.reinit(data.dofs.size());
             for (unsigned int j = 0; j < data.dofs.size(); ++j)
@@ -1498,7 +1330,8 @@ namespace MeltPoolDG::LevelSet
               signed_coefficients[k] = sign * coefficients[k];
 
             double upper = std::numeric_limits<double>::infinity();
-            double bound = bernstein_minimum_bound(signed_coefficients, p, dim - 1, 0, 12, upper);
+            double bound =
+              NarrowBand::bernstein_minimum_bound(signed_coefficients, p, dim - 1, 0, 12, upper);
             if (upper <= 0.)
               bound = std::min(bound, upper);
             if (bound < -tolerance * cell->minimum_vertex_distance() and

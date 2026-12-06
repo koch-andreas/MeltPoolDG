@@ -415,10 +415,18 @@ namespace MeltPoolDG::LevelSet
      * the cut cells and the cells, which are not cut, the level set takes the sign of the neighbor
      * cell (cell_signs). No effect for the discontinuous space or if the correction is disabled.
      * With NarrowBandData::level_set_layers, the minimum of s phi / h on the outer faces of the
-     * stored cells is printed (diagnostics).
+     * stored cells is printed (diagnostics); if it is not positive, i.e., the zero level set
+     * reaches the outer faces, the correction is applied in this time step also if it is disabled
+     * (fallback), so that the phases are watertight by construction.
      */
     void
     close_interface();
+
+    /**
+     * @brief Return true for the semi-Lagrangian band with NarrowBandData::level_set_layers > 0.
+     */
+    bool
+    has_level_set_layers() const;
 
     /**
      * @brief Semi-Lagrangian band with NarrowBandData::level_set_layers: the cells, on which the
@@ -468,9 +476,9 @@ namespace MeltPoolDG::LevelSet
                       const VectorType              &level_set_band);
 
     /**
-     * @brief Closed-interface correction with activation: store the level set of the locally
-     * owned candidate cells (cells with DoFs of @p dof_handler_candidates), which are not cut, in
-     * candidate_cell_values.
+     * @brief Closed-interface correction with activation (also as the fallback with the level
+     * set layers): store the level set of the locally owned candidate cells (cells with DoFs of
+     * @p dof_handler_candidates), which are not cut, in candidate_cell_values.
      */
     void
     store_candidate_cell_values(const dealii::DoFHandler<dim> &dof_handler_candidates,

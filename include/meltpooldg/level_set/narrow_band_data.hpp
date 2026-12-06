@@ -479,7 +479,8 @@ namespace MeltPoolDG::LevelSet
     /// level set takes the sign of the neighbor cell on all faces between the cut cells and the
     /// cells, which are not cut (see NarrowBandContinuousReinitialization::close_interface()). Not
     /// needed with level_set_layers (default), whose outer faces are one cell away from the
-    /// interface.
+    /// interface; there, it is only applied in time steps, in which the zero level set reaches the
+    /// outer faces (fallback).
     bool closed_interface_correction = false;
 
     /// Closed-interface correction: cells, which are not cut, behind faces, on which the level set
@@ -495,7 +496,8 @@ namespace MeltPoolDG::LevelSet
     /// level set is stored, evaluated and reinitialized together with the cut cells. The outer
     /// faces of the stored cells are then at least this number of cells away from the interface,
     /// such that the zero level set stays inside of the stored cells without the closed-interface
-    /// correction (the minimum of s phi on the outer faces is printed as a diagnostic). The
+    /// correction (the minimum of s phi on the outer faces is printed as a diagnostic; if it is not
+    /// positive, the closed-interface correction is applied as a fallback). The
     /// candidate cells, the reference and the characteristic map are enlarged accordingly. Zero:
     /// the level set is only stored on the cut cells (then, the closed-interface correction should
     /// be enabled). Only used for the semi-Lagrangian band.

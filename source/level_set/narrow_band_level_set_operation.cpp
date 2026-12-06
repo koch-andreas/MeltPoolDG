@@ -1341,26 +1341,30 @@ namespace MeltPoolDG::LevelSet
       return;
 
     // level set layers: margin of the level set on the outer faces of the stored cells (the zero
-    // level set must not reach them)
-    if (narrow_band_data.level_set_layers > 0 and is_semi_lagrangian())
+    // level set must not reach them); if it does (margin <= 0, e.g., where the cut-cell detection
+    // has missed a small piece of the interface or the redistancing has moved the interface by
+    // about one cell), the closed-interface correction is applied in this time step as a
+    // fallback, so that the phases are watertight by construction
+    bool fallback = false;
+    if (has_level_set_layers())
       {
-        const double margin = NarrowBand::compute_band_boundary_margin(scratch_data.get_mapping(),
-                                                                       dof_handler_cut,
-                                                                       level_set,
-                                                                       cell_signs);
+        const double margin =
+          NarrowBand::compute_band_boundary_margin(dof_handler_cut, level_set, cell_signs);
         std::ostringstream str;
         str << "level set layers: min s phi on the outer faces " << std::scientific
             << std::setprecision(2) << margin << " h";
         Journal::print_line(scratch_data.get_pcout(1), str.str(), "narrow_band");
+        fallback = margin <= 0. and not narrow_band_data.closed_interface_correction;
         if (margin <= 0.)
           Journal::print_line(scratch_data.get_pcout(0),
                               "Warning: the zero level set reaches the outer faces of the level "
                               "set layers (min s phi " +
-                                std::to_string(margin) + " h).",
+                                std::to_string(margin) +
+                                " h); closed-interface correction applied.",
                               "narrow_band");
       }
 
-    if (not narrow_band_data.closed_interface_correction)
+    if (not narrow_band_data.closed_interface_correction and not fallback)
       return;
 
     ScopedName                 sc("narrow_band::close_interface");
@@ -1455,7 +1459,24 @@ namespace MeltPoolDG::LevelSet
     if (statistics.n_conflicting_dofs + statistics.n_open_faces > 0)
       str << ", " << statistics.n_conflicting_dofs << " nodes between faces of opposite signs, "
           << statistics.n_open_faces << " open faces";
-    Journal::print_line(scratch_data.get_pcout(1), str.str(), "narrow_band");
+    Journal::print_line(scratch_data.get_pcout(fallback ? 0 : 1), str.str(), "narrow_band");
+
+    if (fallback)
+      {
+        const double margin =
+          NarrowBand::compute_band_boundary_margin(dof_handler_cut, level_set, cell_signs);
+        std::ostringstream str_margin;
+        str_margin << "level set layers: min s phi on the outer faces after the correction "
+                   << std::scientific << std::setprecision(2) << margin << " h";
+        Journal::print_line(scratch_data.get_pcout(0), str_margin.str(), "narrow_band");
+      }
+  }
+
+  template <int dim, typename number>
+  bool
+  NarrowBandLevelSetOperation<dim, number>::has_level_set_layers() const
+  {
+    return narrow_band_data.level_set_layers > 0 and is_semi_lagrangian();
   }
 
   template <int dim, typename number>
@@ -1554,9 +1575,11 @@ namespace MeltPoolDG::LevelSet
     const VectorType              &level_set_candidates,
     const std::vector<bool>       &is_cut_cell)
   {
+    // also with the level set layers without the correction: needed for the activation of the
+    // fallback (see close_interface())
     candidate_cell_values.clear();
-    if (not continuous_reinitialization or not narrow_band_data.closed_interface_correction or
-        not narrow_band_data.closed_interface_activation)
+    if (not continuous_reinitialization or not narrow_band_data.closed_interface_activation or
+        not(narrow_band_data.closed_interface_correction or has_level_set_layers()))
       return;
 
     std::vector<bool> is_candidate(is_cut_cell.size(), false);

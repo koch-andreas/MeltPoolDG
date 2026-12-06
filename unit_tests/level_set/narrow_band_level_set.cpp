@@ -3478,6 +3478,36 @@ namespace MeltPoolDG::LevelSet
     test_advection_operator_linear_field<3>(2);
   }
 
+  TEST(NarrowBandLevelSetTest, BernsteinLowerBound)
+  {
+    // quadratic q(t) = (t - 0.37)^2 + c on [0, 1] in the Bernstein basis: b_0 = q(0),
+    // b_1 = q(0) + q'(0) / 2, b_2 = q(1); its minimum c lies between the coefficients, i.e., a
+    // sampling of q can miss a negative minimum, while the bound must not
+    const auto coefficients = [](const double c) {
+      const double q0 = 0.37 * 0.37 + c, dq0 = -2. * 0.37, q1 = 0.63 * 0.63 + c;
+      return std::vector<double>{q0, q0 + 0.5 * dq0, q1};
+    };
+    for (const double c : {1e-1, 1e-3, 1e-5})
+      {
+        const double bound = NarrowBand::bernstein_lower_bound(coefficients(c), 2, 1, 10);
+        EXPECT_GT(bound, 0.);
+        EXPECT_LE(bound, c);
+      }
+    for (const double c : {-1e-1, -1e-3, -1e-5})
+      EXPECT_LE(NarrowBand::bernstein_lower_bound(coefficients(c), 2, 1, 10), 0.);
+
+    // bilinear polynomial in two variables (coefficients: values at the corners, index
+    // k_0 + 2 k_1): positive with the minimum 0.2 at a corner, and negative at one corner only
+    EXPECT_NEAR(NarrowBand::bernstein_lower_bound({0.2, 1., 0.5, 2.}, 1, 2, 10), 0.2, 1e-14);
+    EXPECT_LE(NarrowBand::bernstein_lower_bound({1., 1., 1., -1e-3}, 1, 2, 10), 0.);
+
+    // the minimum bound used by the closed-interface correction agrees for the negative case
+    double       upper = std::numeric_limits<double>::infinity();
+    const double bound =
+      NarrowBand::bernstein_minimum_bound(coefficients(-1e-3), 2, 1, 0, 12, upper);
+    EXPECT_NEAR(std::min(bound, upper), -1e-3, 1e-6);
+  }
+
   TEST(NarrowBandLevelSetTest, ModalSmoothnessIndicator2D)
   {
     constexpr unsigned int                        fe_degree = 2;

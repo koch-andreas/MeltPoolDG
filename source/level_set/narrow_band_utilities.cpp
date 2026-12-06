@@ -1342,36 +1342,255 @@ namespace MeltPoolDG::LevelSet::NarrowBand
     return dealii::Utilities::MPI::sum(n_faces, dof_handler.get_mpi_communicator());
   }
 
+  namespace
+  {
+    /**
+     * Binomial coefficient.
+     */
+    inline double
+    binomial(const unsigned int n, const unsigned int k)
+    {
+      double value = 1.;
+      for (unsigned int i = 1; i <= k; ++i)
+        value = value * (n - k + i) / i;
+      return value;
+    }
+
+    /**
+     * Subdivision of the tensor-product Bernstein polynomial of degree @p p in @p n_directions
+     * variables with the coefficients @p coefficients at the midpoints in all directions (de
+     * Casteljau algorithm): coefficients of the 2^n_directions children.
+     */
+    std::vector<std::vector<double>>
+    bernstein_subdivide(const std::vector<double> &coefficients,
+                        const unsigned int         p,
+                        const unsigned int         n_directions)
+    {
+      std::vector<std::vector<double>> patches{coefficients};
+      std::vector<double>              line(p + 1), left(p + 1), right(p + 1);
+      for (unsigned int e = 0, stride = 1; e < n_directions; ++e, stride *= p + 1)
+        {
+          std::vector<std::vector<double>> split;
+          for (const auto &patch : patches)
+            {
+              std::vector<double> lower(patch.size()), higher(patch.size());
+              for (unsigned int start = 0; start < patch.size(); ++start)
+                {
+                  // first index of a line in direction e
+                  if ((start / stride) % (p + 1) != 0)
+                    continue;
+                  for (unsigned int i = 0; i <= p; ++i)
+                    line[i] = patch[start + i * stride];
+                  left[0]  = line[0];
+                  right[p] = line[p];
+                  for (unsigned int r = 1; r <= p; ++r)
+                    {
+                      for (unsigned int i = 0; i + r <= p; ++i)
+                        line[i] = 0.5 * (line[i] + line[i + 1]);
+                      left[r]      = line[0];
+                      right[p - r] = line[p - r];
+                    }
+                  for (unsigned int i = 0; i <= p; ++i)
+                    {
+                      lower[start + i * stride]  = left[i];
+                      higher[start + i * stride] = right[i];
+                    }
+                }
+              split.push_back(std::move(lower));
+              split.push_back(std::move(higher));
+            }
+          patches = std::move(split);
+        }
+
+      // children in the order of their lower bounds (the most promising first)
+      std::sort(patches.begin(), patches.end(), [](const auto &a, const auto &b) {
+        return *std::min_element(a.begin(), a.end()) < *std::min_element(b.begin(), b.end());
+      });
+      return patches;
+    }
+
+    /**
+     * Smallest corner coefficient (value of the polynomial at a corner of the patch).
+     */
+    double
+    bernstein_corner_minimum(const std::vector<double> &coefficients,
+                             const unsigned int         p,
+                             const unsigned int         n_directions)
+    {
+      double value = std::numeric_limits<double>::infinity();
+      for (unsigned int corner = 0; corner < (1u << n_directions); ++corner)
+        {
+          unsigned int index = 0;
+          for (unsigned int e = 0, stride = 1; e < n_directions; ++e, stride *= p + 1)
+            if (corner & (1u << e))
+              index += p * stride;
+          value = std::min(value, coefficients[index]);
+        }
+      return value;
+    }
+
+    /**
+     * Recursion of bernstein_lower_bound(): updates @p bound with the lower bounds of the patches
+     * of @p coefficients; returns true, if a nonpositive corner value has been found (stop).
+     */
+    bool
+    bernstein_lower_bound_recursive(const std::vector<double> &coefficients,
+                                    const unsigned int         p,
+                                    const unsigned int         n_directions,
+                                    const unsigned int         depth,
+                                    const unsigned int         max_depth,
+                                    double                    &bound)
+    {
+      // the children have coefficients, which are convex combinations of the coefficients of the
+      // patch, i.e., their lower bounds are not smaller: a patch, whose bound is not below the
+      // current one, does not change the result
+      const double min_coefficient = *std::min_element(coefficients.begin(), coefficients.end());
+      if (min_coefficient >= bound)
+        return false;
+      if (min_coefficient > 0. or depth == max_depth or n_directions == 0)
+        {
+          bound = min_coefficient;
+          return false;
+        }
+      // the polynomial reaches zero (a corner value is a value of the polynomial)
+      if (bernstein_corner_minimum(coefficients, p, n_directions) <= 0.)
+        {
+          bound = std::min(bound, min_coefficient);
+          return true;
+        }
+      for (const auto &patch : bernstein_subdivide(coefficients, p, n_directions))
+        if (bernstein_lower_bound_recursive(patch, p, n_directions, depth + 1, max_depth, bound))
+          return true;
+      return false;
+    }
+  } // namespace
+
+  template <int dim>
+  std::vector<BernsteinFaceData>
+  create_bernstein_face_data(const dealii::FiniteElement<dim> &fe)
+  {
+    AssertThrow(fe.has_support_points(),
+                dealii::ExcMessage("The Bernstein face data need an element with support points."));
+    const unsigned int p              = fe.degree;
+    const auto        &support_points = fe.get_unit_support_points();
+    constexpr double   tolerance      = 1e-10;
+
+    std::vector<BernsteinFaceData> face_data(2 * dim);
+    for (unsigned int f = 0; f < 2 * dim; ++f)
+      {
+        const unsigned int direction = f / 2;
+        const double       side      = f % 2;
+        BernsteinFaceData &data      = face_data[f];
+
+        // DoFs on the face and their face coordinates
+        std::vector<std::vector<double>> coordinates;
+        for (unsigned int i = 0; i < support_points.size(); ++i)
+          if (std::abs(support_points[i][direction] - side) < tolerance)
+            {
+              data.dofs.push_back(i);
+              std::vector<double> xi;
+              for (unsigned int d = 0; d < dim; ++d)
+                if (d != direction)
+                  xi.push_back(support_points[i][d]);
+              coordinates.push_back(xi);
+            }
+        const unsigned int n_face_dofs = data.dofs.size();
+        AssertThrow(n_face_dofs == dealii::Utilities::pow(p + 1, dim - 1),
+                    dealii::ExcMessage("The Bernstein face data need a tensor-product Lagrange "
+                                       "element with (p+1)^(dim-1) support points on each face."));
+
+        // matrix of the tensor-product Bernstein polynomials
+        // B_k(xi) = prod_e binom(p, k_e) xi_e^k_e (1 - xi_e)^(p - k_e) at the face DoFs
+        dealii::FullMatrix<double> bernstein(n_face_dofs, n_face_dofs);
+        for (unsigned int j = 0; j < n_face_dofs; ++j)
+          for (unsigned int k = 0; k < n_face_dofs; ++k)
+            {
+              double       value = 1.;
+              unsigned int index = k;
+              for (unsigned int e = 0; e + 1 < dim; ++e, index /= p + 1)
+                {
+                  const unsigned int k_e  = index % (p + 1);
+                  const double       xi_e = coordinates[j][e];
+                  value *= binomial(p, k_e) * std::pow(xi_e, k_e) * std::pow(1. - xi_e, p - k_e);
+                }
+              bernstein(j, k) = value;
+            }
+        data.bernstein_coefficients = bernstein;
+        data.bernstein_coefficients.gauss_jordan();
+      }
+
+    return face_data;
+  }
+
+  double
+  bernstein_minimum_bound(const std::vector<double> &coefficients,
+                          const unsigned int         p,
+                          const unsigned int         n_directions,
+                          const unsigned int         depth,
+                          const unsigned int         max_depth,
+                          double                    &upper)
+  {
+    const double min_coefficient = *std::min_element(coefficients.begin(), coefficients.end());
+    if (min_coefficient > 0. or min_coefficient >= upper)
+      return std::numeric_limits<double>::infinity();
+
+    // values at the corners of the patch (indices with k_e in {0, p} for all directions)
+    upper = std::min(upper, bernstein_corner_minimum(coefficients, p, n_directions));
+
+    if (depth == max_depth or n_directions == 0)
+      return min_coefficient;
+
+    double bound = std::numeric_limits<double>::infinity();
+    for (const auto &patch : bernstein_subdivide(coefficients, p, n_directions))
+      bound =
+        std::min(bound,
+                 bernstein_minimum_bound(patch, p, n_directions, depth + 1, max_depth, upper));
+    return bound;
+  }
+
+  double
+  bernstein_lower_bound(const std::vector<double> &coefficients,
+                        const unsigned int         p,
+                        const unsigned int         n_directions,
+                        const unsigned int         max_depth)
+  {
+    double bound = std::numeric_limits<double>::infinity();
+    bernstein_lower_bound_recursive(coefficients, p, n_directions, 0, max_depth, bound);
+    return bound;
+  }
+
   template <int dim, typename number>
   double
-  compute_band_boundary_margin(const dealii::Mapping<dim>    &mapping,
-                               const dealii::DoFHandler<dim> &dof_handler,
+  compute_band_boundary_margin(const dealii::DoFHandler<dim> &dof_handler,
                                const dealii::LinearAlgebra::distributed::Vector<number> &level_set,
                                const std::vector<int>                                   &cell_signs)
   {
     AssertDimension(cell_signs.size(), dof_handler.get_triangulation().n_active_cells());
 
-    const auto &fe = dof_handler.get_fe_collection()[ActiveFEIndex::cut];
+    const auto        &fe        = dof_handler.get_fe_collection()[ActiveFEIndex::cut];
+    const unsigned int p         = fe.degree;
+    const auto         face_data = create_bernstein_face_data<dim>(fe);
 
-    const dealii::Quadrature<dim - 1> face_quadrature = [&]() -> dealii::Quadrature<dim - 1> {
-      if constexpr (dim == 1)
-        return dealii::QGauss<0>(1);
-      else
-        return dealii::QGaussLobatto<dim - 1>(fe.degree + 3);
-    }();
-    dealii::FEFaceValues<dim> fe_face_values(mapping, fe, face_quadrature, dealii::update_values);
-    std::vector<number>       values(face_quadrature.size());
+    // maximum depth of the subdivision: the error of the bound decreases with 4^-depth relative to
+    // the variation of the coefficients on the face, i.e., a face, on which s phi is positive by
+    // less than about 1e-6 h, counts as reached by the zero level set
+    constexpr unsigned int max_depth = 10;
 
     const bool has_ghost_elements = level_set.has_ghost_elements();
     if (not has_ghost_elements)
       level_set.update_ghost_values();
 
-    double margin = std::numeric_limits<double>::infinity();
+    std::vector<dealii::types::global_dof_index> dof_indices(fe.n_dofs_per_cell());
+    dealii::Vector<double>                       face_values, coefficients;
+    std::vector<double>                          signed_coefficients;
+    double                                       margin = std::numeric_limits<double>::infinity();
     for (const auto &cell : dof_handler.active_cell_iterators())
       {
         if (not cell->is_locally_owned() or cell->get_fe().n_dofs_per_cell() == 0)
           continue;
+        AssertDimension(cell->get_fe().n_dofs_per_cell(), fe.n_dofs_per_cell());
 
+        bool has_dof_indices = false;
         for (const unsigned int f : cell->face_indices())
           {
             if (cell->at_boundary(f))
@@ -1385,11 +1604,25 @@ namespace MeltPoolDG::LevelSet::NarrowBand
             if (sign == 0)
               continue;
 
-            fe_face_values.reinit(cell, f);
-            fe_face_values.get_function_values(level_set, values);
+            if (not has_dof_indices)
+              {
+                cell->get_dof_indices(dof_indices);
+                has_dof_indices = true;
+              }
+
+            const BernsteinFaceData &data = face_data[f];
+            face_values.reinit(data.dofs.size());
+            coefficients.reinit(data.dofs.size());
+            for (unsigned int j = 0; j < data.dofs.size(); ++j)
+              face_values[j] = level_set(dof_indices[data.dofs[j]]);
+            data.bernstein_coefficients.vmult(coefficients, face_values);
+
             const double h = cell->minimum_vertex_distance();
-            for (const auto value : values)
-              margin = std::min<double>(margin, sign * value / h);
+            signed_coefficients.resize(coefficients.size());
+            for (unsigned int k = 0; k < coefficients.size(); ++k)
+              signed_coefficients[k] = sign * coefficients[k] / h;
+            margin =
+              std::min(margin, bernstein_lower_bound(signed_coefficients, p, dim - 1, max_depth));
           }
       }
 
@@ -1566,10 +1799,11 @@ namespace MeltPoolDG::LevelSet::NarrowBand
     const dealii::LinearAlgebra::distributed::Vector<double> &,                                 \
     const std::vector<int> *);                                                                  \
   template double compute_band_boundary_margin<dim, double>(                                    \
-    const dealii::Mapping<dim> &,                                                               \
     const dealii::DoFHandler<dim> &,                                                            \
     const dealii::LinearAlgebra::distributed::Vector<double> &,                                 \
     const std::vector<int> &);                                                                  \
+  template std::vector<BernsteinFaceData> create_bernstein_face_data<dim>(                      \
+    const dealii::FiniteElement<dim> &);                                                        \
   template unsigned int n_cells_with_active_fe_index<dim>(const dealii::DoFHandler<dim> &,      \
                                                           const unsigned int);
 

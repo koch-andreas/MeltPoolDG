@@ -451,16 +451,17 @@ namespace MeltPoolDG::LevelSet
         "not cut (excluding the boundary of the domain), the level set has the sign s of the "
         "neighbor cell. The minimum of s phi on a face is computed with the Bernstein coefficients "
         "of the restriction of the level set to the face and de Casteljau subdivision (any "
-        "polynomial degree); faces, on which the interface only touches the face, are not "
-        "changed. Where the interface crosses a face, the cell behind the face is added to the cut "
-        "cells (closed interface activation; the nodes of the face keep their values, the other "
-        "nodes of the cell take the values of the semi-Lagrangian step), since the "
-        "reinitialization has moved the interface into this cell. On the remaining faces, all "
-        "nodal values of the face are shifted by s (c h - m) (m: minimum of s phi on the face, c: "
-        "closed interface offset), i.e., the interface is moved back into the cut cell. Thus, the "
-        "interface only ends at the boundary of the domain. Not used for the discontinuous space. "
-        "Not needed with the level set layers (default), whose outer faces are one cell away from "
-        "the interface.");
+        "polynomial degree); faces, on which the interface only touches the face, are not changed. "
+        "Where the interface crosses a face, the cell behind the face is added to the cut cells "
+        "(closed interface activation; the nodes of the face keep their values, the other nodes of "
+        "the cell take the values of the semi-Lagrangian step), since the reinitialization has "
+        "moved the interface into this cell. On the remaining faces, all nodal values of the face "
+        "are shifted by s (c h - m) (m: minimum of s phi on the face, c: closed interface offset), "
+        "i.e., the interface is moved back into the cut cell. Thus, the interface only ends at the "
+        "boundary of the domain. Not used for the discontinuous space. Not needed with the level "
+        "set layers (default), whose outer faces are one cell away from the interface; there, the "
+        "correction is only applied in time steps, in which the zero level set reaches the outer "
+        "faces (fallback).");
       prm.add_parameter(
         "closed interface activation",
         closed_interface_activation,
@@ -479,13 +480,14 @@ namespace MeltPoolDG::LevelSet
         level_set_layers,
         "Semi-Lagrangian band: number of layers of vertex neighbors of the cut cells, on which the "
         "level set is stored, evaluated and reinitialized together with the cut cells. The outer "
-        "faces of the stored cells are then at least this number of cells away from the "
-        "interface, such that the zero level set stays inside of the stored cells without the "
-        "closed-interface correction (which can be disabled; the minimum of s phi / h on the "
-        "outer faces is printed as a diagnostic). The candidate cells, the reference and the "
-        "characteristic map are enlarged accordingly. Zero: the level set is only stored on the "
-        "cut cells (then, the closed interface correction should be enabled). Only used for the "
-        "semi-Lagrangian band.",
+        "faces of the stored cells are then at least this number of cells away from the interface, "
+        "such that the zero level set stays inside of the stored cells without the "
+        "closed-interface correction (which can be disabled; the minimum of s phi / h on the outer "
+        "faces is printed as a diagnostic, and the closed-interface correction is applied as a "
+        "fallback in time steps, in which it is not positive). The candidate cells, the reference "
+        "and the characteristic map are enlarged accordingly. Zero: the level set is only stored "
+        "on the cut cells (then, the closed interface correction should be enabled). Only used for "
+        "the semi-Lagrangian band.",
         dealii::Patterns::Integer(0, 2));
       prm.add_parameter(
         "level set update cfl",

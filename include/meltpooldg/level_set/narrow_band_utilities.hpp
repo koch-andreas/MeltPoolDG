@@ -586,17 +586,82 @@ namespace MeltPoolDG::LevelSet::NarrowBand
                                 const std::vector<int> *cell_signs = nullptr);
 
   /**
-   * @brief Minimum of $s\,\phi / h$ on the outer boundary of the cells with DoFs (diagnostics of
-   * the semi-Lagrangian band with NarrowBandData::level_set_layers: margin of the level set on the
+   * @brief Restriction of a Lagrange element to a face of the reference cell in the Bernstein
+   * basis.
+   */
+  struct BernsteinFaceData
+  {
+    /// Cell DoFs on the face.
+    std::vector<unsigned int> dofs;
+
+    /// Bernstein coefficients of the restriction to the face from the values at the face DoFs
+    /// (inverse of the matrix of the tensor-product Bernstein polynomials at the support points
+    /// of the face). The coefficient of the multi-index (k_0, ..., k_{d-2}) has the index
+    /// sum_e k_e (p+1)^e.
+    dealii::FullMatrix<double> bernstein_coefficients;
+  };
+
+  /**
+   * @brief Face data of the 2 dim faces of the reference cell for a tensor-product Lagrange
+   * element of degree p (FE_Q or FE_DGQ with support points on the faces): the face of number f
+   * lies at x_{f/2} = f%2, its coordinates are the other coordinates of the cell.
+   */
+  template <int dim>
+  std::vector<BernsteinFaceData>
+  create_bernstein_face_data(const dealii::FiniteElement<dim> &fe);
+
+  /**
+   * @brief Minimum of the tensor-product Bernstein polynomial of degree @p p in @p n_directions
+   * variables on [0,1]^n_directions with the coefficients @p coefficients by branch and bound:
+   * the polynomial on a patch is a convex combination of its coefficients, i.e., the minimum
+   * coefficient is a lower bound and the corner coefficients are values of the polynomial. A
+   * patch is discarded, if its lower bound is positive or not below the smallest value found
+   * so far (@p upper); otherwise, it is subdivided at the midpoints (de Casteljau algorithm) up
+   * to the depth @p max_depth. Returns the smallest lower bound of the remaining patches of the
+   * maximum depth (+infinity if the polynomial is positive or all patches are discarded);
+   * @p upper is the smallest value found, i.e., the minimum of the polynomial is the minimum of
+   * the returned bound and @p upper up to the error of the bound.
+   */
+  double
+  bernstein_minimum_bound(const std::vector<double> &coefficients,
+                          const unsigned int         p,
+                          const unsigned int         n_directions,
+                          const unsigned int         depth,
+                          const unsigned int         max_depth,
+                          double                    &upper);
+
+  /**
+   * @brief Guaranteed lower bound of the minimum of the tensor-product Bernstein polynomial of
+   * degree @p p in @p n_directions variables on [0,1]^n_directions with the coefficients
+   * @p coefficients, if the polynomial is positive: the minimum coefficient of a patch is a lower
+   * bound on the patch (convex combination), and patches with a nonpositive minimum coefficient
+   * are subdivided at the midpoints (de Casteljau algorithm) up to the depth @p max_depth. A
+   * nonpositive return value indicates that the polynomial reaches zero (a corner value of a
+   * patch is not positive) or that it is positive by less than the error of the bound at the
+   * maximum depth; it is then not necessarily a lower bound of the minimum. Thus, a positive
+   * return value guarantees that the polynomial is positive.
+   */
+  double
+  bernstein_lower_bound(const std::vector<double> &coefficients,
+                        const unsigned int         p,
+                        const unsigned int         n_directions,
+                        const unsigned int         max_depth);
+
+  /**
+   * @brief Lower bound of the minimum of $s\,\phi / h$ on the outer boundary of the cells with DoFs
+   * (semi-Lagrangian band with NarrowBandData::level_set_layers: margin of the level set on the
    * outer faces of the stored cells, where $s$ is the sign of the face neighbor without DoFs).
    *
    * The outer boundary consists of the faces between a locally owned cell with DoFs and a face
    * neighbor without DoFs with a nonzero sign; faces at the boundary of the domain and faces with
-   * refined neighbors are skipped. The level set is sampled on the face at the Gauss-Lobatto
-   * points with $p+3$ points per direction. A non-positive value indicates that the zero level set
-   * touches or crosses the outer boundary.
+   * refined neighbors are skipped. On each face, the bound is computed from the Bernstein
+   * coefficients of the restriction of the level set to the face, refined by de Casteljau
+   * subdivision where it is not positive (bernstein_lower_bound()); the element of the cells
+   * with DoFs must be a tensor-product Lagrange element with support points on the faces. A
+   * positive value guarantees that the level set has the sign of the neighbor on all outer faces;
+   * a non-positive value indicates that the zero level set touches or crosses the outer boundary
+   * (or comes closer to it than about 1e-6 h).
    *
-   * @param mapping Mapping.
    * @param dof_handler DoFHandler of the stored cells.
    * @param level_set Level-set vector of @p dof_handler.
    * @param cell_signs Signs (+1, -1, 0: unknown) of all locally owned and ghost cells indexed by
@@ -606,8 +671,7 @@ namespace MeltPoolDG::LevelSet::NarrowBand
    */
   template <int dim, typename number>
   double
-  compute_band_boundary_margin(const dealii::Mapping<dim>    &mapping,
-                               const dealii::DoFHandler<dim> &dof_handler,
+  compute_band_boundary_margin(const dealii::DoFHandler<dim> &dof_handler,
                                const dealii::LinearAlgebra::distributed::Vector<number> &level_set,
                                const std::vector<int> &cell_signs);
 
