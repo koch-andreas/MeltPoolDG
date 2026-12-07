@@ -50,7 +50,11 @@ namespace MeltPoolDG::Simulation::BreakupCircles
    * circles, which lie on these arcs, and to the end points of the arcs: the corner of the neck
    * (before the pinch-off) and the points of the circles on the axis (tips).
    *
-   * @note Only 2D is implemented.
+   * In 3D, the spheres are squeezed radially towards the axis $\{y = m_y, z = m_z\}$, and the phase
+   * is the solid of revolution $\{\rho + s < h_0(x)\}$ with the distance $\rho$ from the axis. Its
+   * boundary is the surface of revolution of the 2D boundary curve, so that the closest boundary
+   * point lies in the meridian half-plane of $\boldsymbol{x}$: the signed distance is the 2D
+   * signed distance at $(x, \rho)$.
    */
   template <int dim>
   class BreakupCirclesSignedDistance : public dealii::Function<dim>
@@ -66,7 +70,7 @@ namespace MeltPoolDG::Simulation::BreakupCircles
       , distance(distance)
       , velocity(velocity)
     {
-      AssertThrow(dim == 2, dealii::ExcNotImplemented());
+      AssertThrow(dim == 2 or dim == 3, dealii::ExcNotImplemented());
     }
 
     /// Squeeze $s = U t$ of the circles towards the axis.
@@ -98,13 +102,27 @@ namespace MeltPoolDG::Simulation::BreakupCircles
       return std::max(distance - 2. * std::sqrt(std::max(radius * radius - s * s, 0.)), 0.);
     }
 
-    /// Area of the phase.
+    /// Area (volume in 3D) of the phase.
     double
     get_volume() const
     {
       const double r  = radius;
       const double s  = std::min(get_squeeze(), r);
       const double w0 = get_initial_neck_radius();
+
+      if constexpr (dim == 3)
+        {
+          // twice the volume of revolution of h_0(x) - s = sqrt(r^2 - u^2) - s, u = x - D/2, over
+          // the part x >= m_x with h_0 > s, i.e., u in [max(-D/2, -a), a] with a = sqrt(r^2 - s^2)
+          const double a  = std::sqrt(r * r - s * s);
+          const double u0 = std::max(-0.5 * distance, -a);
+          const auto   G  = [r, s](const double u) {
+            const double F = 0.5 * (u * std::sqrt(std::max(r * r - u * u, 0.)) +
+                                    r * r * std::asin(std::clamp(u / r, -1., 1.)));
+            return r * r * u - u * u * u / 3. - 2. * s * F + s * s * u;
+          };
+          return a > 0. ? 2. * dealii::numbers::PI * (G(a) - G(u0)) : 0.;
+        }
 
       // area of a disk above a chord at the distance s from the center
       const double segment = r * r * std::acos(s / r) - s * std::sqrt(r * r - s * s);
@@ -118,12 +136,22 @@ namespace MeltPoolDG::Simulation::BreakupCircles
       return 2. * (2. * segment - intersection);
     }
 
-    /// Length of the boundary of the phase.
+    /// Length (area in 3D) of the boundary of the phase.
     double
     get_interface_measure() const
     {
       const double r      = radius;
       const double s      = std::min(get_squeeze(), r);
+      if constexpr (dim == 3)
+        {
+          // twice the surface of revolution: 2 pi (h_0 - s) sqrt(1 + h_0'^2) = 2 pi r (1 - s / h_0)
+          const double a  = std::sqrt(r * r - s * s);
+          const double u0 = std::max(-0.5 * distance, -a);
+          const auto   H  = [r, s](const double u) {
+            return u - s * std::asin(std::clamp(u / r, -1., 1.));
+          };
+          return a > 0. ? 4. * dealii::numbers::PI * r * (H(a) - H(u0)) : 0.;
+        }
       const double alpha  = std::asin(s / r);
       const double theta0 = std::acos(std::min(0.5 * distance / r, 1.));
       return 4. * r * (dealii::numbers::PI - 2. * alpha - std::max(theta0 - alpha, 0.));
@@ -136,9 +164,13 @@ namespace MeltPoolDG::Simulation::BreakupCircles
       const double s  = get_squeeze();
       const double w0 = get_initial_neck_radius();
 
-      // coordinates relative to the midpoint, mirrored into the upper half-plane
+      // coordinates relative to the midpoint, mirrored into the upper half-plane (3D: meridian
+      // half-plane, y = distance from the axis)
       const double x = p[0] - midpoint[0];
-      const double y = std::abs(p[1] - midpoint[1]);
+      double       y = 0.;
+      for (unsigned int d = 1; d < dim; ++d)
+        y += dealii::Utilities::fixed_power<2>(p[d] - midpoint[d]);
+      y = std::sqrt(y);
 
       // centers of the shifted circles (left, right)
       const std::array<double, 2> center_x{{-0.5 * distance, 0.5 * distance}};
@@ -188,29 +220,44 @@ namespace MeltPoolDG::Simulation::BreakupCircles
   /**
    * @brief Velocity of the two halves of the domain towards the axis $y = m_y$:
    * $\boldsymbol{u} = -U \operatorname{sign}(y - m_y) \boldsymbol{e}_y$ with
-   * $\operatorname{sign}(0) = 1$, i.e., each half moves rigidly.
+   * $\operatorname{sign}(0) = 1$, i.e., each half moves rigidly. In 3D, the velocity points
+   * radially towards the axis $\{y = m_y, z = m_z\}$ with the speed $U$ ($-U \boldsymbol{e}_y$ on the
+   * axis, as $\operatorname{sign}(0) = 1$ in 2D).
    */
   template <int dim>
   class SqueezingVelocity : public dealii::Function<dim>
   {
   public:
-    SqueezingVelocity(const double axis, const double velocity)
+    SqueezingVelocity(const dealii::Point<dim> &midpoint, const double velocity)
       : dealii::Function<dim>(dim)
-      , axis(axis)
+      , midpoint(midpoint)
       , velocity(velocity)
     {}
 
     double
     value(const dealii::Point<dim> &p, const unsigned int component) const override
     {
-      if (component != 1)
+      if (component == 0)
         return 0.;
-      return p[1] >= axis ? -velocity : velocity;
+      if constexpr (dim == 2)
+        return p[1] >= midpoint[1] ? -velocity : velocity;
+      else
+        {
+          double rho = 0.;
+          for (unsigned int d = 1; d < dim; ++d)
+            rho += dealii::Utilities::fixed_power<2>(p[d] - midpoint[d]);
+          rho = std::sqrt(rho);
+          // on the axis, the direction is undefined: -e_y, as sign(0) = 1 in 2D (the backward
+          // characteristic of a point on the axis then starts at the distance U t from the axis)
+          if (rho == 0.)
+            return component == 1 ? -velocity : 0.;
+          return -velocity * (p[component] - midpoint[component]) / rho;
+        }
     }
 
   private:
-    const double axis;
-    const double velocity;
+    const dealii::Point<dim> midpoint;
+    const double             velocity;
   };
 
   /**
@@ -236,7 +283,10 @@ namespace MeltPoolDG::Simulation::BreakupCircles
    * half-width of the neck (zeros of the level set on the corresponding segments) with their exact
    * values, and the errors of the level set with respect to the exact signed distance function are
    * printed at every output time (for the continuous level set of the narrow band as well, if it
-   * is enabled). The end time must satisfy $U t < r$. Only 2D is implemented.
+   * is enabled). The end time must satisfy $U t < r$. In 3D, two overlapping spheres are squeezed
+   * radially towards the axis $\{y = m_y, z = m_z\}$ (see SqueezingVelocity and
+   * BreakupCirclesSignedDistance); the neck is the circle of the radius $w = w_0 - Ut$ in the plane
+   * $x = m_x$.
    */
   template <int dim, typename number>
   class SimulationBreakupCircles : public LevelSet::NarrowBandCase<dim, number>
@@ -249,7 +299,8 @@ namespace MeltPoolDG::Simulation::BreakupCircles
     void
     create_spatial_discretization() override
     {
-      AssertThrow(dim == 2, dealii::ExcMessage("The case breakup_circles requires dim = 2."));
+      AssertThrow(dim == 2 or dim == 3,
+                  dealii::ExcMessage("The case breakup_circles requires dim = 2 or 3."));
 
       this->triangulation =
         std::make_shared<dealii::parallel::distributed::Triangulation<dim>>(this->mpi_communicator);
@@ -276,7 +327,7 @@ namespace MeltPoolDG::Simulation::BreakupCircles
 
       this->attach_initial_condition(create_exact_solution(), "level_set");
       this->attach_field_function(
-        std::make_shared<SqueezingVelocity<dim>>(to_point(center_point)[1], velocity),
+        std::make_shared<SqueezingVelocity<dim>>(to_point(center_point), velocity),
         "prescribed_velocity",
         "level_set");
     }

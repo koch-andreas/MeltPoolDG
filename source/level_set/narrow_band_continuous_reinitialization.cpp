@@ -29,6 +29,8 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdlib>
+#include <fstream>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -591,6 +593,11 @@ namespace MeltPoolDG::LevelSet
         dealii::ReductionControl     control(2000, 1e-20, 1e-12);
         dealii::SolverCG<VectorType> cg(control);
         cg.solve(system_matrix, solution, rhs, amg);
+        // optional output of the number of CG iterations (environment variable MPDG_CG_ITERATIONS)
+        if (std::getenv("MPDG_CG_ITERATIONS") != nullptr and
+            dealii::Utilities::MPI::this_mpi_process(mpi_comm) == 0)
+          std::cout << "geometric redistancing CG iterations: " << control.last_step()
+                    << " (size " << system_matrix.m() << ")" << std::endl;
       }
     else
       {
@@ -882,6 +889,42 @@ namespace MeltPoolDG::LevelSet
           });
         statistics.n_subcell_cells          = projection_statistics.n_cells;
         statistics.n_rejected_subcell_cells = projection_statistics.n_rejected_cells;
+
+        // optional output for postprocessing (environment variable MPDG_POINTS_OUTPUT=<folder>):
+        // per update, the points owned by this process (position, normal, unresolved flag) and the
+        // bounding boxes of the cells of the subcell region
+        if (const char *folder = std::getenv("MPDG_POINTS_OUTPUT"))
+          {
+            static unsigned int update = 0;
+            const std::string   suffix = std::to_string(update++) + "_" +
+                                       std::to_string(dealii::Utilities::MPI::this_mpi_process(mpi_comm)) +
+                                       ".txt";
+            const auto  pts      = interface_points->get_points();
+            const auto  nrm      = interface_points->get_normals();
+            const auto &unres    = interface_points->get_unresolved_flags();
+            std::ofstream fp(std::string(folder) + "/points_" + suffix);
+            fp.precision(10);
+            for (unsigned int k = 0; k < pts.size(); ++k)
+              {
+                for (unsigned int d = 0; d < dim; ++d)
+                  fp << pts[k][d] << ' ';
+                for (unsigned int d = 0; d < dim; ++d)
+                  fp << nrm[k][d] << ' ';
+                fp << (k < unres.size() and unres[k] ? 1 : 0) << '\n';
+              }
+            std::ofstream fc(std::string(folder) + "/subcell_cells_" + suffix);
+            fc.precision(10);
+            for (const auto &cell : dof_handler.active_cell_iterators())
+              if (cell->is_locally_owned() and subcell_index[cell->active_cell_index()] != invalid)
+                {
+                  const auto box = cell->bounding_box();
+                  for (unsigned int d = 0; d < dim; ++d)
+                    fc << box.get_boundary_points().first[d] << ' ';
+                  for (unsigned int d = 0; d < dim; ++d)
+                    fc << box.get_boundary_points().second[d] << ' ';
+                  fc << '\n';
+                }
+          }
       }
 
     // (3) Linear system (phi, v) + gamma sum_K h_K (phi, v)_{Q_K} = (d, v)
