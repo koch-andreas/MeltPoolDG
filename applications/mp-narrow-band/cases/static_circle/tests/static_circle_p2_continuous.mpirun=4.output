@@ -1,0 +1,21 @@
+| t = 0.0000e+00: 32 cut cells, 124 neighbor cells                                   static_circle |
+| rel. L2 error signed distance: 3.0325e-03  L2 error |grad phi|-1: 6.2800e-03       static_circle |
+| interface error L2: 1.0232e-04  max: 3.6404e-04  rel. error measure: 2.1143e-05    static_circle |
+| rel. L2 error signed distance: 3.0325e-03  L2 error |grad phi|-1: 6.2800e-03        level_set_cg |
+| interface error L2: 1.0232e-04  max: 3.6404e-04  rel. error measure: 2.1143e-05     level_set_cg |
+| rel. curvature error L2: 5.3743e-02  max: 1.7070e-01                                level_set_cg |
+| normal error L2: 4.8987e-03  max: 1.7190e-02                                        level_set_cg |
+| t = 1.0000e-02: 32 cut cells, 124 neighbor cells                                   static_circle |
+| rel. L2 error signed distance: 2.6889e-03  L2 error |grad phi|-1: 4.9039e-03       static_circle |
+| interface error L2: 9.8911e-05  max: 3.4558e-04  rel. error measure: 2.0362e-05    static_circle |
+| rel. L2 error signed distance: 2.6889e-03  L2 error |grad phi|-1: 4.9039e-03        level_set_cg |
+| interface error L2: 9.8911e-05  max: 3.4558e-04  rel. error measure: 2.0362e-05     level_set_cg |
+| rel. curvature error L2: 5.0759e-02  max: 1.5324e-01                                level_set_cg |
+| normal error L2: 4.5253e-03  max: 1.7513e-02                                        level_set_cg |
+| t = 2.0000e-02: 32 cut cells, 124 neighbor cells                                   static_circle |
+| rel. L2 error signed distance: 2.6794e-03  L2 error |grad phi|-1: 4.9025e-03       static_circle |
+| interface error L2: 9.8874e-05  max: 3.4544e-04  rel. error measure: 2.0345e-05    static_circle |
+| rel. L2 error signed distance: 2.6794e-03  L2 error |grad phi|-1: 4.9025e-03        level_set_cg |
+| interface error L2: 9.8874e-05  max: 3.4544e-04  rel. error measure: 2.0345e-05     level_set_cg |
+| rel. curvature error L2: 5.0746e-02  max: 1.5350e-01                                level_set_cg |
+| normal error L2: 4.5175e-03  max: 1.7501e-02                                        level_set_cg |

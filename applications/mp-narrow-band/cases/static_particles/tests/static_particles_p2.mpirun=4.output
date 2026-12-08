@@ -1,0 +1,16 @@
+| t = 0.0000e+00: 76 cut cells, 252 neighbor cells                                static_particles |
+| rel. L2 error signed distance: 1.9989e-01  L2 error |grad phi|-1: 2.0001e-01    static_particles |
+| interface error L2: 7.8571e-06  max: 2.4757e-05                                 static_particles |
+| area (phi>0): 1.4125e-01  interface length: 1.8843e+00  circularity: 7.0705e-01     level_set_cg |
+| t = 1.0000e+00: 76 cut cells, 252 neighbor cells                                static_particles |
+| rel. L2 error signed distance: 2.3731e-02  L2 error |grad phi|-1: 8.7754e-02    static_particles |
+| interface error L2: 2.5696e-04  max: 1.0125e-03                                 static_particles |
+| area (phi>0): 1.4130e-01  interface length: 1.8848e+00  circularity: 7.0700e-01     level_set_cg |
+| t = 2.0000e+00: 0 cut cells, 328 neighbor cells                                 static_particles |
+| rel. L2 error signed distance: 2.3716e-02  L2 error |grad phi|-1: 8.7821e-02    static_particles |
+| interface error L2: 2.5722e-04  max: 1.0126e-03                                 static_particles |
+| area (phi>0): 1.4130e-01  interface length: 1.8848e+00  circularity: 7.0700e-01     level_set_cg |
+| t = 3.0000e+00: 76 cut cells, 252 neighbor cells                                static_particles |
+| rel. L2 error signed distance: 2.3716e-02  L2 error |grad phi|-1: 8.7817e-02    static_particles |
+| interface error L2: 2.5722e-04  max: 1.0126e-03                                 static_particles |
+| area (phi>0): 1.4130e-01  interface length: 1.8848e+00  circularity: 7.0700e-01     level_set_cg |

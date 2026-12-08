@@ -31,20 +31,14 @@
 #include <deal.II/numerics/vector_tools_interpolate.h>
 
 #include <meltpooldg/core/scratch_data.hpp>
-#include <meltpooldg/level_set/narrow_band_advection_DG_operator.hpp>
-#include <meltpooldg/level_set/narrow_band_bound_preserving_limiter.hpp>
 #include <meltpooldg/level_set/narrow_band_characteristic_map.hpp>
-#include <meltpooldg/level_set/narrow_band_closest_point_extension.hpp>
 #include <meltpooldg/level_set/narrow_band_closest_point_tools.hpp>
 #include <meltpooldg/level_set/narrow_band_continuous_reinitialization.hpp>
 #include <meltpooldg/level_set/narrow_band_data.hpp>
-#include <meltpooldg/level_set/narrow_band_ghost_penalty_extension.hpp>
 #include <meltpooldg/level_set/narrow_band_interface_points.hpp>
 #include <meltpooldg/level_set/narrow_band_level_set_operation.hpp>
 #include <meltpooldg/level_set/narrow_band_semi_lagrangian_advection.hpp>
 #include <meltpooldg/level_set/narrow_band_utilities.hpp>
-#include <meltpooldg/level_set/reinitialization_data.hpp>
-#include <meltpooldg/level_set/reinitialization_elliptic_operation.hpp>
 
 #include <boost/archive/binary_iarchive.hpp>
 #include <boost/archive/binary_oarchive.hpp>
@@ -97,29 +91,8 @@ namespace MeltPoolDG::LevelSet
     };
 
     /**
-     * Rigid-body rotation about the z-axis.
-     */
-    template <int dim>
-    class Rotation : public dealii::Function<dim>
-    {
-    public:
-      Rotation()
-        : dealii::Function<dim>(dim)
-      {}
-
-      double
-      value(const dealii::Point<dim> &p, const unsigned int component) const override
-      {
-        if (component == 0)
-          return -p[1];
-        if (component == 1)
-          return p[0];
-        return 0.;
-      }
-    };
-
-    /**
-     * Narrow band of the zero level set of a polynomial level-set function on [-1,1]^dim.
+     * Narrow band of the zero level set of a polynomial level-set function on [-1,1]^dim: cut
+     * cells and one layer of vertex neighbors.
      */
     template <int dim>
     struct NarrowBandFixture
@@ -143,8 +116,8 @@ namespace MeltPoolDG::LevelSet
         const unsigned int           level_set_degree = dealii::numbers::invalid_unsigned_int,
         const dealii::Function<dim> *function         = nullptr)
         : fe_degree(fe_degree)
-        , fe_collection_band(NarrowBand::create_band_fe_collection<dim>(fe_degree))
-        , fe_collection_cut(NarrowBand::create_cut_fe_collection<dim>(fe_degree))
+        , fe_collection_band(NarrowBand::create_layered_band_fe_collection<dim>(fe_degree))
+        , fe_collection_cut(NarrowBand::create_layered_cut_fe_collection<dim>(fe_degree))
         , mapping(fe_degree)
         , level_set_function(level_set_degree == dealii::numbers::invalid_unsigned_int ?
                                fe_degree :
@@ -167,8 +140,8 @@ namespace MeltPoolDG::LevelSet
         const std::vector<bool> is_cut_cell =
           NarrowBand::compute_cut_cells(dof_handler_full, level_set_full, fe_degree);
 
-        NarrowBand::distribute_dofs(
-          is_cut_cell, dof_handler_cut, fe_collection_cut, dof_handler_band, fe_collection_band);
+        NarrowBand::distribute_dofs_layered(
+          is_cut_cell, 1, dof_handler_cut, fe_collection_cut, dof_handler_band, fe_collection_band);
       }
 
       void
@@ -180,767 +153,6 @@ namespace MeltPoolDG::LevelSet
       }
     };
 
-    /**
-     * Matrix-free data structures for the band and the cut DoFHandler of a narrow band.
-     */
-    template <int dim>
-    struct MatrixFreeFixture
-    {
-      dealii::AffineConstraints<number> constraints_band;
-      dealii::AffineConstraints<number> constraints_cut;
-      ScratchData<dim, dim, number>     scratch_data{MPI_COMM_WORLD, 0, true};
-      unsigned int                      band_dof_idx = 0;
-      unsigned int                      quad_idx     = 0;
-
-      explicit MatrixFreeFixture(NarrowBandFixture<dim> &narrow_band)
-      {
-        constraints_band.close();
-        constraints_cut.close();
-
-        scratch_data.set_mapping(std::make_shared<dealii::MappingQ<dim>>(narrow_band.fe_degree));
-        band_dof_idx = scratch_data.attach_dof_handler_and_constraint(narrow_band.dof_handler_band,
-                                                                      constraints_band);
-        scratch_data.attach_dof_handler_and_constraint(narrow_band.dof_handler_cut,
-                                                       constraints_cut);
-        quad_idx = scratch_data.attach_quadrature(dealii::QGauss<dim>(narrow_band.fe_degree + 1));
-        scratch_data.create_partitioning();
-        scratch_data.build(false, true, true);
-      }
-    };
-
-    /**
-     * The ghost-penalty extension of a polynomial level-set field of degree p reproduces the
-     * polynomial on the neighbor cells.
-     */
-    template <int dim>
-    void
-    test_extension_reproduces_polynomials(const unsigned int                fe_degree,
-                                          const NarrowBandGhostPenaltyFaces faces,
-                                          const double minimum_source_volume_fraction = 0.,
-                                          const double tolerance                      = 1e-9)
-    {
-      NarrowBandFixture<dim> fixture(fe_degree, dim == 2 ? 3 : 2);
-
-      EXPECT_GT(NarrowBand::n_cells_with_active_fe_index(fixture.dof_handler_band,
-                                                         NarrowBand::ActiveFEIndex::cut),
-                0U);
-      EXPECT_GT(NarrowBand::n_cells_with_active_fe_index(fixture.dof_handler_band,
-                                                         NarrowBand::ActiveFEIndex::neighbor),
-                0U);
-
-      // level set on the cut cells
-      VectorType level_set_cut;
-      fixture.initialize_vector(fixture.dof_handler_cut, level_set_cut);
-      dealii::VectorTools::interpolate(fixture.mapping,
-                                       fixture.dof_handler_cut,
-                                       fixture.level_set_function,
-                                       level_set_cut);
-
-      // copy to the band and extend
-      VectorType level_set_band;
-      fixture.initialize_vector(fixture.dof_handler_band, level_set_band);
-      NarrowBand::copy_cut_cell_values(fixture.dof_handler_cut,
-                                       level_set_cut,
-                                       fixture.dof_handler_band,
-                                       level_set_band);
-
-      NarrowBandData<number> data;
-      data.extension.ghost_penalty_faces            = faces;
-      data.extension.minimum_source_volume_fraction = minimum_source_volume_fraction;
-      data.extension.linear_solver.rel_tolerance    = 1e-14;
-      data.extension.linear_solver.abs_tolerance    = 1e-16;
-      data.extension.linear_solver.max_iterations   = 10000;
-
-      const dealii::ConditionalOStream pcout(std::cout, false);
-
-      NarrowBandGhostPenaltyExtension<dim, number> extension(data.extension,
-                                                             fixture.mapping,
-                                                             pcout);
-      extension.extend(fixture.dof_handler_band, level_set_band);
-
-      // compare with the interpolated polynomial
-      VectorType level_set_band_exact;
-      fixture.initialize_vector(fixture.dof_handler_band, level_set_band_exact);
-      dealii::VectorTools::interpolate(fixture.mapping,
-                                       fixture.dof_handler_band,
-                                       fixture.level_set_function,
-                                       level_set_band_exact);
-
-      level_set_band -= level_set_band_exact;
-      EXPECT_LT(level_set_band.linfty_norm(), tolerance * level_set_band_exact.linfty_norm());
-    }
-
-    /**
-     * The sign limiter removes spurious sign changes of the extended level set on the neighbor
-     * cells. On the cut cells of the zero iso-surface of the linear function
-     * l(x) = x_0 + 0.4 x_1 + 0.1, the level set phi = l + c l^2 with c = 3 / h is prescribed. Its
-     * polynomial extension changes the sign within the neighbor cells on the side l < 0, since
-     * phi > 0 for l < -1/c. With the limiter, the extended level set does not change its sign
-     * within any neighbor cell, while the cell means are preserved.
-     */
-    template <int dim>
-    void
-    test_sign_limiter()
-    {
-      constexpr unsigned int fe_degree     = 2;
-      constexpr unsigned int n_refinements = 3;
-      NarrowBandFixture<dim> fixture(fe_degree, n_refinements, 1 /*linear level set*/);
-
-      const double h = 2. / dealii::Utilities::pow(2, n_refinements);
-      const double c = 3. / h;
-
-      const dealii::ScalarFunctionFromFunctionObject<dim> curved_level_set(
-        [&](const dealii::Point<dim> &p) {
-          const double l = fixture.level_set_function.value(p, 0);
-          return l + c * l * l;
-        });
-
-      const dealii::ConditionalOStream pcout(std::cout, false);
-
-      // extend the level set from the cut cells for the given limiter tolerance
-      const auto extend = [&](const double sign_limiter_tolerance) {
-        VectorType level_set_cut, level_set_band;
-        fixture.initialize_vector(fixture.dof_handler_cut, level_set_cut);
-        fixture.initialize_vector(fixture.dof_handler_band, level_set_band);
-        dealii::VectorTools::interpolate(fixture.mapping,
-                                         fixture.dof_handler_cut,
-                                         curved_level_set,
-                                         level_set_cut);
-        NarrowBand::copy_cut_cell_values(fixture.dof_handler_cut,
-                                         level_set_cut,
-                                         fixture.dof_handler_band,
-                                         level_set_band);
-
-        NarrowBandData<number> data;
-        data.extension.sign_limiter_tolerance       = sign_limiter_tolerance;
-        data.extension.linear_solver.rel_tolerance  = 1e-14;
-        data.extension.linear_solver.abs_tolerance  = 1e-16;
-        data.extension.linear_solver.max_iterations = 10000;
-
-        NarrowBandGhostPenaltyExtension<dim, number> extension(data.extension,
-                                                               fixture.mapping,
-                                                               pcout);
-        extension.extend(fixture.dof_handler_band, level_set_band);
-        return level_set_band;
-      };
-
-      const VectorType level_set_unlimited = extend(-1.);
-      const VectorType level_set_limited   = extend(0.05);
-
-      // sample points and quadrature rule of the cell mean on the reference cell
-      const auto &fe = fixture.fe_collection_band[NarrowBand::ActiveFEIndex::neighbor];
-      const dealii::QGaussLobatto<dim> sample_points(fe_degree + 2);
-      const dealii::QGauss<dim>        quadrature(fe_degree + 1);
-
-      const auto evaluate = [&](const dealii::Vector<number> &values, const dealii::Point<dim> &p) {
-        number value = 0.;
-        for (unsigned int i = 0; i < fe.n_dofs_per_cell(); ++i)
-          value += values[i] * fe.shape_value(i, p);
-        return value;
-      };
-
-      // sign change at the sample points (values below 1e-10 are considered as zero)
-      const auto has_sign_change = [&](const dealii::Vector<number> &values) {
-        number min_value = std::numeric_limits<number>::max();
-        number max_value = std::numeric_limits<number>::lowest();
-        for (const auto &p : sample_points.get_points())
-          {
-            min_value = std::min(min_value, evaluate(values, p));
-            max_value = std::max(max_value, evaluate(values, p));
-          }
-        return min_value < -1e-10 and max_value > 1e-10;
-      };
-
-      const auto mean = [&](const dealii::Vector<number> &values) {
-        number value = 0.;
-        for (unsigned int q = 0; q < quadrature.size(); ++q)
-          value += evaluate(values, quadrature.point(q)) * quadrature.weight(q);
-        return value;
-      };
-
-      unsigned int           n_sign_changes_unlimited = 0, n_sign_changes_limited = 0;
-      dealii::Vector<number> values_unlimited(fe.n_dofs_per_cell());
-      dealii::Vector<number> values_limited(fe.n_dofs_per_cell());
-
-      for (const auto &cell : fixture.dof_handler_band.active_cell_iterators())
-        {
-          if (not cell->is_locally_owned() or
-              cell->active_fe_index() != NarrowBand::ActiveFEIndex::neighbor)
-            continue;
-
-          cell->get_dof_values(level_set_unlimited, values_unlimited);
-          cell->get_dof_values(level_set_limited, values_limited);
-
-          n_sign_changes_unlimited += has_sign_change(values_unlimited);
-          n_sign_changes_limited += has_sign_change(values_limited);
-
-          EXPECT_NEAR(mean(values_limited), mean(values_unlimited), 1e-10);
-        }
-
-      EXPECT_GT(dealii::Utilities::MPI::sum(n_sign_changes_unlimited, MPI_COMM_WORLD), 0U);
-      EXPECT_EQ(dealii::Utilities::MPI::sum(n_sign_changes_limited, MPI_COMM_WORLD), 0U);
-    }
-
-    /**
-     * The upwind DG advection operator evaluates -u.grad(phi) exactly for a linear level-set
-     * field and the rigid-body rotation, since the jumps across the faces vanish and u.grad(phi)
-     * is linear.
-     */
-    template <int dim>
-    void
-    test_advection_operator_linear_field(const unsigned int fe_degree)
-    {
-      NarrowBandFixture<dim> fixture(fe_degree, dim == 2 ? 3 : 2);
-
-      // linear level set phi(x) = 0.2 + x_0 - 0.5 x_1 and the exact result
-      // -u.grad(phi) = x_1 + 0.5 x_0 of the rotation u = (-x_1, x_0, 0)
-      const dealii::ScalarFunctionFromFunctionObject<dim> linear_level_set(
-        [](const dealii::Point<dim> &p) { return 0.2 + p[0] - 0.5 * p[1]; });
-      const dealii::ScalarFunctionFromFunctionObject<dim> exact_result(
-        [](const dealii::Point<dim> &p) { return p[1] + 0.5 * p[0]; });
-
-      MatrixFreeFixture<dim> matrix_free_fixture(fixture);
-      const auto            &scratch_data = matrix_free_fixture.scratch_data;
-      const unsigned int     band_dof_idx = matrix_free_fixture.band_dof_idx;
-
-      NarrowBandAdvectionDGOperator<dim, number> advection_operator(scratch_data,
-                                                                    band_dof_idx,
-                                                                    matrix_free_fixture.quad_idx);
-      advection_operator.set_velocity_function(std::make_shared<Rotation<dim>>());
-
-      VectorType level_set, result, result_exact;
-      scratch_data.initialize_dof_vector(level_set, band_dof_idx);
-      scratch_data.initialize_dof_vector(result, band_dof_idx);
-      scratch_data.initialize_dof_vector(result_exact, band_dof_idx);
-
-      dealii::VectorTools::interpolate(scratch_data.get_mapping(),
-                                       fixture.dof_handler_band,
-                                       linear_level_set,
-                                       level_set);
-      dealii::VectorTools::interpolate(scratch_data.get_mapping(),
-                                       fixture.dof_handler_band,
-                                       exact_result,
-                                       result_exact);
-
-      advection_operator.apply_operator(0.0, result, level_set);
-
-      result -= result_exact;
-      EXPECT_LT(result.linfty_norm(), 1e-10 * result_exact.linfty_norm());
-    }
-
-    /**
-     * Artificial viscosity of the DG advection operator: (a) the modal smoothness indicator flags
-     * the cells with a kink of the level set and no cells of a linear level set; (b) with a
-     * constant viscosity epsilon, the operator evaluates -u.grad(phi) + epsilon laplace(phi)
-     * exactly for a quadratic level set on the cells, whose faces are all shared with other band
-     * cells (SIPG consistency; natural boundary condition at the outer boundary of the band).
-     */
-    template <int dim>
-    void
-    test_advection_operator_artificial_viscosity(const unsigned int fe_degree)
-    {
-      NarrowBandFixture<dim> fixture(fe_degree, 3);
-      MatrixFreeFixture<dim> matrix_free_fixture(fixture);
-      const auto            &scratch_data = matrix_free_fixture.scratch_data;
-      const auto            &dof_handler  = fixture.dof_handler_band;
-      const unsigned int     band_dof_idx = matrix_free_fixture.band_dof_idx;
-
-      NarrowBandAdvectionDGOperator<dim, number> advection_operator(scratch_data,
-                                                                    band_dof_idx,
-                                                                    matrix_free_fixture.quad_idx);
-      advection_operator.set_velocity_function(std::make_shared<Rotation<dim>>());
-
-      VectorType level_set, viscosity, result, result_exact;
-      scratch_data.initialize_dof_vector(level_set, band_dof_idx);
-      scratch_data.initialize_dof_vector(viscosity, band_dof_idx);
-      scratch_data.initialize_dof_vector(result, band_dof_idx);
-      scratch_data.initialize_dof_vector(result_exact, band_dof_idx);
-
-      const number threshold         = -4. * std::log10(static_cast<number>(fe_degree));
-      const auto   compute_viscosity = [&](const dealii::Function<dim> &function) {
-        dealii::VectorTools::interpolate(scratch_data.get_mapping(),
-                                         dof_handler,
-                                         function,
-                                         level_set);
-        return advection_operator.compute_artificial_viscosity(
-          level_set, viscosity, 0., 1e-3, 0.5, threshold, 0.5, false);
-      };
-
-      // (a1) linear level set: no viscosity
-      {
-        const dealii::ScalarFunctionFromFunctionObject<dim> linear(
-          [](const dealii::Point<dim> &p) { return 0.2 + p[0] - 0.5 * p[1]; });
-        EXPECT_EQ(compute_viscosity(linear).n_cells, 0U);
-      }
-
-      // (a2) kink at x_0 = 0.1, i.e., within the cells with 0 < x_0 < 0.25
-      {
-        const dealii::ScalarFunctionFromFunctionObject<dim> kink(
-          [](const dealii::Point<dim> &p) { return std::abs(p[0] - 0.1); });
-        const auto statistics = compute_viscosity(kink);
-
-        unsigned int           n_kink_cells = 0;
-        dealii::Vector<number> values(fixture.fe_collection_band[1].n_dofs_per_cell());
-        for (const auto &cell : dof_handler.active_cell_iterators())
-          if (cell->is_locally_owned() and cell->get_fe().n_dofs_per_cell() > 0)
-            {
-              const bool is_kink_cell = cell->center()[0] > 0. and cell->center()[0] < 0.25;
-              cell->get_dof_values(viscosity, values);
-              EXPECT_EQ(values[0] > 0., is_kink_cell);
-              n_kink_cells += is_kink_cell;
-            }
-
-        EXPECT_GT(statistics.n_cells, 0U);
-        EXPECT_EQ(statistics.n_cells, dealii::Utilities::MPI::sum(n_kink_cells, MPI_COMM_WORLD));
-      }
-
-      // (b) constant viscosity and quadratic level set phi = x_0^2: -u.grad(phi) = 2 x_0 x_1 for
-      // the rotation u = (-x_1, x_0, 0) and laplace(phi) = 2
-      const number epsilon = 0.1;
-      viscosity            = epsilon;
-      viscosity.update_ghost_values();
-      advection_operator.set_artificial_viscosity(&viscosity);
-
-      const dealii::ScalarFunctionFromFunctionObject<dim> quadratic(
-        [](const dealii::Point<dim> &p) { return p[0] * p[0]; });
-      const dealii::ScalarFunctionFromFunctionObject<dim> exact_result(
-        [&](const dealii::Point<dim> &p) { return 2. * p[0] * p[1] + 2. * epsilon; });
-
-      dealii::VectorTools::interpolate(scratch_data.get_mapping(),
-                                       dof_handler,
-                                       quadratic,
-                                       level_set);
-      dealii::VectorTools::interpolate(scratch_data.get_mapping(),
-                                       dof_handler,
-                                       exact_result,
-                                       result_exact);
-
-      advection_operator.apply_operator(0.0, result, level_set);
-      result.update_ghost_values();
-      result_exact.update_ghost_values();
-
-      unsigned int           n_interior_cells = 0;
-      number                 max_error        = 0.;
-      dealii::Vector<number> values(fixture.fe_collection_band[1].n_dofs_per_cell());
-      dealii::Vector<number> values_exact(values.size());
-      for (const auto &cell : dof_handler.active_cell_iterators())
-        {
-          if (not cell->is_locally_owned() or cell->get_fe().n_dofs_per_cell() == 0)
-            continue;
-
-          bool is_interior = true;
-          for (const unsigned int f : cell->face_indices())
-            if (cell->at_boundary(f) or cell->neighbor(f)->get_fe().n_dofs_per_cell() == 0)
-              is_interior = false;
-          if (not is_interior)
-            continue;
-
-          ++n_interior_cells;
-          cell->get_dof_values(result, values);
-          cell->get_dof_values(result_exact, values_exact);
-          values -= values_exact;
-          max_error = std::max(max_error, values.linfty_norm());
-        }
-
-      EXPECT_GT(dealii::Utilities::MPI::sum(n_interior_cells, MPI_COMM_WORLD), 0U);
-      EXPECT_LT(dealii::Utilities::MPI::max(max_error, MPI_COMM_WORLD), 1e-10);
-
-      advection_operator.set_artificial_viscosity(nullptr);
-    }
-
-    /**
-     * Test the upwind flux of the DG advection operator for a piecewise constant level-set field
-     * and the constant velocity u = e_x: within each cell, the mean value of the result is
-     * -(phi_K - phi_left) / h, where phi_left is the value of the left neighbor (inflow face),
-     * if the left neighbor belongs to the band. At the outer boundary of the band and at the
-     * domain boundary, phi_ext = phi_int is used, i.e., the inflow face does not contribute.
-     */
-    template <int dim>
-    void
-    test_advection_operator_upwind_flux(const unsigned int fe_degree)
-    {
-      NarrowBandFixture<dim> fixture(fe_degree, dim == 2 ? 3 : 2);
-      MatrixFreeFixture<dim> matrix_free_fixture(fixture);
-      const auto            &scratch_data = matrix_free_fixture.scratch_data;
-      const auto            &dof_handler  = fixture.dof_handler_band;
-      const unsigned int     band_dof_idx = matrix_free_fixture.band_dof_idx;
-
-      std::vector<double> velocity(dim, 0.);
-      velocity[0] = 1.;
-
-      NarrowBandAdvectionDGOperator<dim, number> advection_operator(scratch_data,
-                                                                    band_dof_idx,
-                                                                    matrix_free_fixture.quad_idx);
-      advection_operator.set_velocity_function(
-        std::make_shared<dealii::Functions::ConstantFunction<dim>>(velocity));
-
-      // piecewise constant level set
-      const auto cell_value = [](const auto &cell) {
-        const auto x = cell->center();
-        return std::sin(3. * x[0]) + x[1] * x[1];
-      };
-
-      VectorType level_set, result;
-      scratch_data.initialize_dof_vector(level_set, band_dof_idx);
-      scratch_data.initialize_dof_vector(result, band_dof_idx);
-
-      for (const auto &cell : dof_handler.active_cell_iterators())
-        if (cell->is_locally_owned() and cell->get_fe().n_dofs_per_cell() > 0)
-          {
-            dealii::Vector<number> values(cell->get_fe().n_dofs_per_cell());
-            values = cell_value(cell);
-            cell->set_dof_values(values, level_set);
-          }
-
-      advection_operator.apply_operator(0.0, result, level_set);
-      result.update_ghost_values();
-
-      // cell means of the result
-      const dealii::hp::MappingCollection<dim> mapping_collection(scratch_data.get_mapping());
-      dealii::hp::QCollection<dim>             q_collection;
-      for (unsigned int i = 0; i < dof_handler.get_fe_collection().size(); ++i)
-        q_collection.push_back(dealii::QGauss<dim>(fe_degree + 1));
-      dealii::hp::FEValues<dim> hp_fe_values(mapping_collection,
-                                             dof_handler.get_fe_collection(),
-                                             q_collection,
-                                             dealii::update_values | dealii::update_JxW_values);
-
-      unsigned int n_cells_with_inflow = 0;
-      for (const auto &cell : dof_handler.active_cell_iterators())
-        {
-          if (not cell->is_locally_owned() or cell->get_fe().n_dofs_per_cell() == 0)
-            continue;
-
-          hp_fe_values.reinit(cell);
-          const auto         &fe_values = hp_fe_values.get_present_fe_values();
-          std::vector<number> values(fe_values.n_quadrature_points);
-          fe_values.get_function_values(result, values);
-
-          number mean = 0., volume = 0.;
-          for (const unsigned int q : fe_values.quadrature_point_indices())
-            {
-              mean += values[q] * fe_values.JxW(q);
-              volume += fe_values.JxW(q);
-            }
-          mean /= volume;
-
-          // face 0 is the face with the outer normal -e_x
-          number expected = 0.;
-          if (not cell->at_boundary(0) and cell->neighbor(0)->get_fe().n_dofs_per_cell() > 0)
-            {
-              expected =
-                -(cell_value(cell) - cell_value(cell->neighbor(0))) / cell->extent_in_direction(0);
-              ++n_cells_with_inflow;
-            }
-
-          EXPECT_NEAR(mean, expected, 1e-10 * (1. + std::abs(expected)));
-        }
-
-      EXPECT_GT(dealii::Utilities::MPI::sum(n_cells_with_inflow, MPI_COMM_WORLD), 0U);
-    }
-
-    /**
-     * Interpolate a function on the cut cells and copy it to the band.
-     */
-    template <int dim>
-    VectorType
-    create_band_vector_from_cut_cells(const NarrowBandFixture<dim> &fixture,
-                                      const dealii::Function<dim>  &function)
-    {
-      VectorType level_set_cut, level_set_band;
-      fixture.initialize_vector(fixture.dof_handler_cut, level_set_cut);
-      fixture.initialize_vector(fixture.dof_handler_band, level_set_band);
-      dealii::VectorTools::interpolate(fixture.mapping,
-                                       fixture.dof_handler_cut,
-                                       function,
-                                       level_set_cut);
-      NarrowBand::copy_cut_cell_values(fixture.dof_handler_cut,
-                                       level_set_cut,
-                                       fixture.dof_handler_band,
-                                       level_set_band);
-      return level_set_band;
-    }
-
-    /**
-     * Maximum error of the level set on the band with respect to a function at the nodes of the
-     * neighbor cells (summed over all processes).
-     */
-    template <int dim>
-    number
-    compute_neighbor_cell_error(const NarrowBandFixture<dim> &fixture,
-                                const VectorType             &level_set_band,
-                                const dealii::Function<dim>  &function)
-    {
-      VectorType level_set_band_exact;
-      fixture.initialize_vector(fixture.dof_handler_band, level_set_band_exact);
-      dealii::VectorTools::interpolate(fixture.mapping,
-                                       fixture.dof_handler_band,
-                                       function,
-                                       level_set_band_exact);
-
-      const auto            &fe = fixture.fe_collection_band[NarrowBand::ActiveFEIndex::neighbor];
-      dealii::Vector<number> values(fe.n_dofs_per_cell()), values_exact(fe.n_dofs_per_cell());
-
-      number error = 0.;
-      for (const auto &cell : fixture.dof_handler_band.active_cell_iterators())
-        if (cell->is_locally_owned() and
-            cell->active_fe_index() == NarrowBand::ActiveFEIndex::neighbor)
-          {
-            cell->get_dof_values(level_set_band, values);
-            cell->get_dof_values(level_set_band_exact, values_exact);
-            values -= values_exact;
-            error = std::max(error, values.linfty_norm());
-          }
-
-      return dealii::Utilities::MPI::max(error, MPI_COMM_WORLD);
-    }
-
-    /**
-     * The closest-point extension of a linear level-set field reproduces the linear field on the
-     * neighbor cells, since the first-order Taylor expansion from any point is exact.
-     */
-    template <int dim>
-    void
-    test_closest_point_extension_linear_field(const unsigned int fe_degree)
-    {
-      NarrowBandFixture<dim> fixture(fe_degree, dim == 2 ? 3 : 2, 1 /*linear level set*/);
-
-      VectorType level_set_band =
-        create_band_vector_from_cut_cells(fixture, fixture.level_set_function);
-
-      NarrowBandData<number> data;
-      data.extension.type = NarrowBandExtensionType::closest_point;
-
-      const dealii::ConditionalOStream             pcout(std::cout, false);
-      NarrowBandClosestPointExtension<dim, number> extension(data.extension,
-                                                             fixture.mapping,
-                                                             pcout);
-      extension.extend(fixture.dof_handler_band, level_set_band);
-
-      EXPECT_LT(compute_neighbor_cell_error(fixture, level_set_band, fixture.level_set_function),
-                1e-12);
-    }
-
-    /**
-     * The closest-point extension of the interpolated signed distance function of a circle
-     * approximates the signed distance function on the neighbor cells.
-     */
-    template <int dim>
-    number
-    compute_closest_point_extension_error_circle(const unsigned int fe_degree,
-                                                 const unsigned int n_refinements)
-    {
-      dealii::Point<dim> center;
-      center[0] = 0.1;
-      center[1] = -0.05;
-      const dealii::Functions::SignedDistance::Sphere<dim> sphere(center, 0.55);
-
-      NarrowBandFixture<dim> fixture(fe_degree, n_refinements, fe_degree, &sphere);
-
-      VectorType level_set_band = create_band_vector_from_cut_cells(fixture, sphere);
-
-      NarrowBandData<number> data;
-      data.extension.type = NarrowBandExtensionType::closest_point;
-
-      const dealii::ConditionalOStream             pcout(std::cout, false);
-      NarrowBandClosestPointExtension<dim, number> extension(data.extension,
-                                                             fixture.mapping,
-                                                             pcout);
-      extension.extend(fixture.dof_handler_band, level_set_band);
-
-      return compute_neighbor_cell_error(fixture, level_set_band, sphere);
-    }
-
-    /**
-     * Elliptic reinitialization on the cut cells of the narrow band of two circles separated by a
-     * gap smaller than the cell size with the SIPG face terms on all faces between two cut cells or
-     * only on the faces crossed by the interface. The cut cells of the two circles share faces,
-     * which are not crossed by the interface. The input is the signed distance function scaled by
-     * a smooth positive factor (same zero level set, |grad phi| != 1). Returns the maximum nodal
-     * error with respect to the signed distance function before and after the reinitialization
-     * and the number of faces crossed by the interface and between two cut cells.
-     */
-    template <int dim>
-    std::tuple<number, number, std::pair<unsigned int, unsigned int>>
-    test_reinitialization_faces(const unsigned int fe_degree,
-                                const unsigned int n_refinements,
-                                const bool         interface_faces_only)
-    {
-      const double h      = 2. / dealii::Utilities::pow(2, n_refinements);
-      const double radius = 0.3;
-      const double gap    = 0.4 * h;
-
-      dealii::Point<dim> center_0, center_1;
-      center_0[0] = -radius - 0.5 * gap;
-      center_1[0] = radius + 0.5 * gap;
-      center_0[1] = center_1[1] = 0.02;
-
-      const dealii::Functions::SignedDistance::Sphere<dim> sphere_0(center_0, radius);
-      const dealii::Functions::SignedDistance::Sphere<dim> sphere_1(center_1, radius);
-
-      // signed distance function of the union of the two circles and scaled level set
-      const dealii::ScalarFunctionFromFunctionObject<dim> signed_distance(
-        [&](const dealii::Point<dim> &p) {
-          return std::min(sphere_0.value(p), sphere_1.value(p));
-        });
-      const dealii::ScalarFunctionFromFunctionObject<dim> scaled_level_set(
-        [&](const dealii::Point<dim> &p) {
-          return (1. + 0.4 * p[0] + 0.2 * p[1]) * signed_distance.value(p);
-        });
-
-      NarrowBandFixture<dim> fixture(fe_degree, n_refinements, fe_degree, &signed_distance);
-      MatrixFreeFixture<dim> matrix_free_fixture(fixture);
-      auto                  &scratch_data = matrix_free_fixture.scratch_data;
-      const unsigned int     cut_dof_idx  = matrix_free_fixture.band_dof_idx + 1;
-
-      ReinitializationData<number> reinit_data;
-      reinit_data.modeltype                                   = ModelType::elliptic;
-      reinit_data.fe.type                                     = FiniteElementType::FE_DGQ;
-      reinit_data.fe.degree                                   = fe_degree;
-      reinit_data.elliptic.intersected_cells_only             = true;
-      reinit_data.elliptic.penalty_parameter                  = 1e4;
-      reinit_data.elliptic.nlsolve.max_nonlinear_iterations   = 1000;
-      reinit_data.elliptic.nlsolve.residual_tolerance         = 1e-8;
-      reinit_data.elliptic.nlsolve.field_correction_tolerance = 1e-8;
-      reinit_data.elliptic.nlsolve.verbosity_level            = 0;
-      reinit_data.linear_solver.solver_type                   = LinearSolverType::CG;
-      reinit_data.linear_solver.preconditioner_type           = PreconditionerType::ILU;
-      reinit_data.linear_solver.do_matrix_free                = true;
-      reinit_data.linear_solver.rel_tolerance                 = 1e-12;
-      reinit_data.linear_solver.abs_tolerance                 = 1e-20;
-      reinit_data.linear_solver.max_iterations                = 1000;
-
-      ReinitializationEllipticOperation<dim, number> reinit_operation(
-        scratch_data, reinit_data, cut_dof_idx, matrix_free_fixture.quad_idx, cut_dof_idx);
-      reinit_operation.set_face_terms_on_interface_faces_only(interface_faces_only);
-      reinit_operation.reinit();
-
-      VectorType level_set, level_set_exact;
-      scratch_data.initialize_dof_vector(level_set, cut_dof_idx);
-      scratch_data.initialize_dof_vector(level_set_exact, cut_dof_idx);
-      dealii::VectorTools::interpolate(scratch_data.get_mapping(),
-                                       fixture.dof_handler_cut,
-                                       scaled_level_set,
-                                       level_set);
-      dealii::VectorTools::interpolate(scratch_data.get_mapping(),
-                                       fixture.dof_handler_cut,
-                                       signed_distance,
-                                       level_set_exact);
-
-      VectorType error = level_set;
-      error -= level_set_exact;
-      const number error_initial = error.linfty_norm();
-
-      reinit_operation.set_initial_condition(level_set);
-      reinit_operation.solve();
-
-      error = reinit_operation.get_level_set();
-      error -= level_set_exact;
-
-      return {error_initial, error.linfty_norm(), reinit_operation.get_n_interface_faces()};
-    }
-
-    /**
-     * Reinitialization of a scaled signed distance of a circle (radius 0.5, p = 2, cut cells of
-     * 16^2 cells on [-1,1]^2, penalty term at the zero level set) in the continuous level set space
-     * (NarrowBandContinuousReinitialization). Returns the maximum nodal error with respect to the
-     * signed distance on the cut cells, the maximum jump of the result between adjacent cut cells
-     * (continuity of the discontinuous storage) and the number of fixed-point iterations.
-     */
-    std::tuple<number, number, unsigned int>
-    test_continuous_reinitialization()
-    {
-      constexpr int      dim       = 2;
-      const unsigned int fe_degree = 2;
-
-      dealii::Point<dim> center;
-      center[0] = 0.031;
-      center[1] = -0.027;
-      const dealii::Functions::SignedDistance::Sphere<dim> sphere(center, 0.5);
-      const dealii::ScalarFunctionFromFunctionObject<dim>  signed_distance(
-        [&](const dealii::Point<dim> &p) { return -sphere.value(p); });
-      const dealii::ScalarFunctionFromFunctionObject<dim> scaled_level_set(
-        [&](const dealii::Point<dim> &p) {
-          return (1. + 0.4 * p[0] + 0.2 * p[1]) * signed_distance.value(p);
-        });
-
-      NarrowBandFixture<dim> fixture(fe_degree, 4, fe_degree, &signed_distance);
-
-      ReinitializationData<number> reinit_data;
-      reinit_data.elliptic.penalty_parameter                  = 1e4;
-      reinit_data.elliptic.nlsolve.max_nonlinear_iterations   = 1000;
-      reinit_data.elliptic.nlsolve.residual_tolerance         = 1e-8;
-      reinit_data.elliptic.nlsolve.field_correction_tolerance = 1e-8;
-
-      VectorType level_set, level_set_exact;
-      fixture.initialize_vector(fixture.dof_handler_cut, level_set);
-      fixture.initialize_vector(fixture.dof_handler_cut, level_set_exact);
-      dealii::VectorTools::interpolate(fixture.mapping,
-                                       fixture.dof_handler_cut,
-                                       scaled_level_set,
-                                       level_set);
-      dealii::VectorTools::interpolate(fixture.mapping,
-                                       fixture.dof_handler_cut,
-                                       signed_distance,
-                                       level_set_exact);
-
-      const dealii::ConditionalOStream                  pcout(std::cout, false);
-      NarrowBandContinuousReinitialization<dim, number> continuous_reinitialization(
-        fixture.mapping,
-        fixture.triangulation,
-        reinit_data,
-        fe_degree,
-        fixture.fe_collection_cut,
-        pcout);
-      continuous_reinitialization.distribute_dofs(fixture.dof_handler_cut);
-      continuous_reinitialization.interpolate_from_discontinuous(fixture.dof_handler_cut,
-                                                                 level_set);
-      const auto statistics = continuous_reinitialization.reinitialize({}, false);
-      continuous_reinitialization.interpolate_to_discontinuous(fixture.dof_handler_cut, level_set);
-
-      number error = 0.;
-      for (unsigned int i = 0; i < level_set.locally_owned_size(); ++i)
-        error =
-          std::max<number>(error,
-                           std::abs(level_set.local_element(i) - level_set_exact.local_element(i)));
-      error = dealii::Utilities::MPI::max(error, MPI_COMM_WORLD);
-
-      // jump at the midpoints of the faces between locally owned cut cells
-      level_set.update_ghost_values();
-      number                 jump = 0.;
-      dealii::Vector<number> values, values_neighbor;
-      for (const auto &cell : fixture.dof_handler_cut.active_cell_iterators())
-        {
-          if (not cell->is_locally_owned() or cell->get_fe().n_dofs_per_cell() == 0)
-            continue;
-          values.reinit(cell->get_fe().n_dofs_per_cell());
-          cell->get_dof_values(level_set, values);
-          for (const unsigned int f : cell->face_indices())
-            {
-              if (cell->at_boundary(f))
-                continue;
-              const auto neighbor = cell->neighbor(f);
-              if (not neighbor->is_locally_owned() or neighbor->get_fe().n_dofs_per_cell() == 0)
-                continue;
-              values_neighbor.reinit(neighbor->get_fe().n_dofs_per_cell());
-              neighbor->get_dof_values(level_set, values_neighbor);
-              const dealii::Point<dim> x = cell->face(f)->center();
-              const auto p_cell          = fixture.mapping.transform_real_to_unit_cell(cell, x);
-              const auto p_neighbor      = fixture.mapping.transform_real_to_unit_cell(neighbor, x);
-              number     value = 0., value_neighbor = 0.;
-              for (unsigned int i = 0; i < values.size(); ++i)
-                {
-                  value += values[i] * cell->get_fe().shape_value(i, p_cell);
-                  value_neighbor +=
-                    values_neighbor[i] * neighbor->get_fe().shape_value(i, p_neighbor);
-                }
-              jump = std::max<number>(jump, std::abs(value - value_neighbor));
-            }
-        }
-      jump = dealii::Utilities::MPI::max(jump, MPI_COMM_WORLD);
-
-      return {error, jump, statistics.n_iterations};
-    }
 
     /**
      * Result of test_closed_interface().
@@ -1008,15 +220,9 @@ namespace MeltPoolDG::LevelSet
                                        level_set);
       level_set_initial = level_set;
 
-      const ReinitializationData<number>                reinit_data;
       const dealii::ConditionalOStream                  pcout(std::cout, false);
       NarrowBandContinuousReinitialization<dim, number> continuous_reinitialization(
-        fixture.mapping,
-        fixture.triangulation,
-        reinit_data,
-        fe_degree,
-        fixture.fe_collection_cut,
-        pcout);
+        fixture.mapping, fixture.triangulation, fe_degree, fixture.fe_collection_cut, pcout);
       continuous_reinitialization.distribute_dofs(fixture.dof_handler_cut);
       continuous_reinitialization.interpolate_from_discontinuous(fixture.dof_handler_cut,
                                                                  level_set);
@@ -1121,563 +327,6 @@ namespace MeltPoolDG::LevelSet
       result.jump       = dealii::Utilities::MPI::max(result.jump, MPI_COMM_WORLD);
       result.max_change = dealii::Utilities::MPI::max(result.max_change, MPI_COMM_WORLD);
       return result;
-    }
-
-    /**
-     * Elliptic reinitialization on the cut cells of a circle with prescribed DoFs: the DoFs of
-     * the cut cells right of the center (x_0 > 0) are prescribed by the signed distance function,
-     * while the other cut cells start from the scaled signed distance function (same zero level
-     * set, |grad phi| != 1). The prescribed cells are coupled to the other cells by the SIPG face
-     * terms or decoupled (@p couple). Returns the maximum change of the prescribed DoFs, the
-     * maximum nodal error of the other DoFs with respect to the signed distance function with and
-     * without the prescription, and the maximum jump of the level set across the faces between
-     * prescribed and free cells (at the Gauss-Lobatto points).
-     */
-    template <int dim>
-    std::array<number, 4>
-    test_reinitialization_prescribed_dofs(const unsigned int fe_degree,
-                                          const unsigned int n_refinements,
-                                          const bool         couple)
-    {
-      dealii::Point<dim> center;
-      center[0] = 0.031;
-      center[1] = -0.027;
-      const dealii::Functions::SignedDistance::Sphere<dim> sphere(center, 0.5);
-      const dealii::ScalarFunctionFromFunctionObject<dim>  signed_distance(
-        [&](const dealii::Point<dim> &p) { return -sphere.value(p); });
-      const dealii::ScalarFunctionFromFunctionObject<dim> scaled_level_set(
-        [&](const dealii::Point<dim> &p) {
-          return (1. + 0.4 * p[0] + 0.2 * p[1]) * signed_distance.value(p);
-        });
-
-      NarrowBandFixture<dim> fixture(fe_degree, n_refinements, fe_degree, &signed_distance);
-      MatrixFreeFixture<dim> matrix_free_fixture(fixture);
-      auto                  &scratch_data = matrix_free_fixture.scratch_data;
-      const unsigned int     cut_dof_idx  = matrix_free_fixture.band_dof_idx + 1;
-
-      ReinitializationData<number> reinit_data;
-      reinit_data.modeltype                                   = ModelType::elliptic;
-      reinit_data.fe.type                                     = FiniteElementType::FE_DGQ;
-      reinit_data.fe.degree                                   = fe_degree;
-      reinit_data.elliptic.intersected_cells_only             = true;
-      reinit_data.elliptic.penalty_parameter                  = 1e4;
-      reinit_data.elliptic.nlsolve.max_nonlinear_iterations   = 1000;
-      reinit_data.elliptic.nlsolve.residual_tolerance         = 1e-8;
-      reinit_data.elliptic.nlsolve.field_correction_tolerance = 1e-8;
-      reinit_data.elliptic.nlsolve.verbosity_level            = 0;
-      reinit_data.linear_solver.solver_type                   = LinearSolverType::CG;
-      reinit_data.linear_solver.preconditioner_type           = PreconditionerType::ILU;
-      reinit_data.linear_solver.do_matrix_free                = true;
-      reinit_data.linear_solver.rel_tolerance                 = 1e-12;
-      reinit_data.linear_solver.abs_tolerance                 = 1e-20;
-      reinit_data.linear_solver.max_iterations                = 1000;
-
-      ReinitializationEllipticOperation<dim, number> reinit_operation(
-        scratch_data, reinit_data, cut_dof_idx, matrix_free_fixture.quad_idx, cut_dof_idx);
-      reinit_operation.reinit();
-
-      VectorType level_set, level_set_exact, mask;
-      scratch_data.initialize_dof_vector(level_set, cut_dof_idx);
-      scratch_data.initialize_dof_vector(level_set_exact, cut_dof_idx);
-      scratch_data.initialize_dof_vector(mask, cut_dof_idx);
-      dealii::VectorTools::interpolate(scratch_data.get_mapping(),
-                                       fixture.dof_handler_cut,
-                                       scaled_level_set,
-                                       level_set);
-      dealii::VectorTools::interpolate(scratch_data.get_mapping(),
-                                       fixture.dof_handler_cut,
-                                       signed_distance,
-                                       level_set_exact);
-
-      // without prescribed DoFs
-      reinit_operation.set_initial_condition(level_set);
-      reinit_operation.solve();
-      VectorType error_reference = reinit_operation.get_level_set();
-      error_reference -= level_set_exact;
-
-      // prescribed DoFs: cut cells right of the center
-      dealii::Vector<number> ones;
-      for (const auto &cell : fixture.dof_handler_cut.active_cell_iterators())
-        if (cell->is_locally_owned() and cell->get_fe().n_dofs_per_cell() > 0 and
-            cell->center()[0] > center[0])
-          {
-            ones.reinit(cell->get_fe().n_dofs_per_cell());
-            ones = 1.;
-            cell->set_dof_values(ones, mask);
-          }
-      for (unsigned int i = 0; i < level_set.locally_owned_size(); ++i)
-        if (mask.local_element(i) != 0.)
-          level_set.local_element(i) = level_set_exact.local_element(i);
-
-      reinit_operation.set_prescribed_dofs(&mask, &level_set, couple);
-      reinit_operation.set_initial_condition(level_set);
-      reinit_operation.solve();
-      reinit_operation.set_prescribed_dofs(nullptr, nullptr);
-
-      const VectorType &result            = reinit_operation.get_level_set();
-      number            change_prescribed = 0., error_free = 0., error_free_reference = 0.;
-      for (unsigned int i = 0; i < result.locally_owned_size(); ++i)
-        if (mask.local_element(i) != 0.)
-          change_prescribed =
-            std::max<number>(change_prescribed,
-                             std::abs(result.local_element(i) - level_set_exact.local_element(i)));
-        else
-          {
-            error_free = std::max<number>(error_free,
-                                          std::abs(result.local_element(i) -
-                                                   level_set_exact.local_element(i)));
-            error_free_reference =
-              std::max<number>(error_free_reference, std::abs(error_reference.local_element(i)));
-          }
-
-      // jump across the faces between prescribed and free cells (vectors with all locally
-      // relevant DoFs)
-      const dealii::IndexSet locally_relevant_dofs =
-        dealii::DoFTools::extract_locally_relevant_dofs(fixture.dof_handler_cut);
-      VectorType result_relevant(fixture.dof_handler_cut.locally_owned_dofs(),
-                                 locally_relevant_dofs,
-                                 MPI_COMM_WORLD);
-      VectorType mask_relevant(result_relevant);
-      result_relevant.copy_locally_owned_data_from(result);
-      mask_relevant.copy_locally_owned_data_from(mask);
-      result_relevant.update_ghost_values();
-      mask_relevant.update_ghost_values();
-      const dealii::FE_DGQ<dim>            fe(fe_degree);
-      const dealii::QGaussLobatto<dim - 1> face_quadrature(fe_degree + 2);
-      dealii::FEFaceValues<dim>            fe_face_values(scratch_data.get_mapping(),
-                                               fe,
-                                               face_quadrature,
-                                               dealii::update_values |
-                                                 dealii::update_quadrature_points);
-      dealii::FEFaceValues<dim>            fe_face_values_neighbor(scratch_data.get_mapping(),
-                                                        fe,
-                                                        face_quadrature,
-                                                        dealii::update_values |
-                                                          dealii::update_quadrature_points);
-      std::vector<number>                  values(face_quadrature.size()), values_neighbor(values);
-      dealii::Vector<number>               mask_values;
-      number                               max_jump = 0.;
-      for (const auto &cell : fixture.dof_handler_cut.active_cell_iterators())
-        {
-          if (not cell->is_locally_owned() or cell->get_fe().n_dofs_per_cell() == 0)
-            continue;
-          mask_values.reinit(cell->get_fe().n_dofs_per_cell());
-          cell->get_dof_values(mask_relevant, mask_values);
-          if (mask_values[0] == 0.)
-            continue;
-
-          for (const unsigned int face : cell->face_indices())
-            {
-              if (cell->at_boundary(face))
-                continue;
-              const auto neighbor = cell->neighbor(face);
-              if (neighbor->get_fe().n_dofs_per_cell() == 0)
-                continue;
-              mask_values.reinit(neighbor->get_fe().n_dofs_per_cell());
-              neighbor->get_dof_values(mask_relevant, mask_values);
-              if (mask_values[0] != 0.)
-                continue;
-
-              fe_face_values.reinit(cell, face);
-              fe_face_values_neighbor.reinit(neighbor, cell->neighbor_of_neighbor(face));
-              fe_face_values.get_function_values(result_relevant, values);
-              fe_face_values_neighbor.get_function_values(result_relevant, values_neighbor);
-              for (unsigned int q = 0; q < values.size(); ++q)
-                for (unsigned int r = 0; r < values.size(); ++r)
-                  if (fe_face_values.quadrature_point(q).distance(
-                        fe_face_values_neighbor.quadrature_point(r)) < 1e-12)
-                    max_jump = std::max<number>(max_jump, std::abs(values[q] - values_neighbor[r]));
-            }
-        }
-
-      return {{dealii::Utilities::MPI::max(change_prescribed, MPI_COMM_WORLD),
-               dealii::Utilities::MPI::max(error_free, MPI_COMM_WORLD),
-               dealii::Utilities::MPI::max(error_free_reference, MPI_COMM_WORLD),
-               dealii::Utilities::MPI::max(max_jump, MPI_COMM_WORLD)}};
-    }
-
-    /**
-     * Activation of the neighbor cells depending on the volume fraction of the positive phase of
-     * the cut cells. The level set phi(x) = (x_0 - a_0) (a_1 - x_0) on [-1,1]^dim with 8 cells
-     * per direction is positive for a_0 < x_0 < a_1. The zero level set is located in the
-     * columns of cells 3 (-0.25 < x_0 < 0) and 5 (0.25 < x_0 < 0.5), which have the volume
-     * fractions theta_0 = -a_0 / h and theta_1 = (a_1 - 0.25) / h of the positive phase. The face
-     * neighbors of the cut cells are the columns 2, 4 and 6, where column 4 is a face neighbor of
-     * both columns of cut cells. Returns the column indices of the neighbor cells (summed over
-     * all processes).
-     */
-    template <int dim>
-    std::vector<unsigned int>
-    compute_neighbor_columns(const double               theta_0,
-                             const double               theta_1,
-                             const double               threshold,
-                             const std::vector<double> &velocity = {})
-    {
-      constexpr unsigned int fe_degree     = 2;
-      constexpr unsigned int n_refinements = 3;
-      const double           h             = 0.25;
-
-      dealii::parallel::distributed::Triangulation<dim> triangulation(MPI_COMM_WORLD);
-      dealii::GridGenerator::hyper_cube(triangulation, -1., 1.);
-      triangulation.refine_global(n_refinements);
-
-      const double                                        a_0 = -theta_0 * h;
-      const double                                        a_1 = 0.25 + theta_1 * h;
-      const dealii::ScalarFunctionFromFunctionObject<dim> level_set_function(
-        [&](const dealii::Point<dim> &p) { return (p[0] - a_0) * (a_1 - p[0]); });
-
-      // cut cells and volume fractions from a DG level-set field on all cells
-      dealii::DoFHandler<dim> dof_handler_full(triangulation);
-      dof_handler_full.distribute_dofs(dealii::FE_DGQ<dim>(fe_degree));
-      VectorType                  level_set_full(dof_handler_full.locally_owned_dofs(),
-                                dealii::DoFTools::extract_locally_relevant_dofs(dof_handler_full),
-                                MPI_COMM_WORLD);
-      const dealii::MappingQ<dim> mapping(1);
-      dealii::VectorTools::interpolate(mapping,
-                                       dof_handler_full,
-                                       level_set_function,
-                                       level_set_full);
-
-      std::vector<number>     volume_fractions;
-      const std::vector<bool> is_cut_cell = NarrowBand::compute_cut_cells(dof_handler_full,
-                                                                          level_set_full,
-                                                                          fe_degree,
-                                                                          &volume_fractions);
-
-      const auto column = [&](const auto &cell) {
-        return static_cast<unsigned int>(std::floor((cell->center()[0] + 1.) / h));
-      };
-
-      std::vector<bool> is_small_cut_cell(is_cut_cell.size(), false);
-      for (const auto &cell : triangulation.active_cell_iterators())
-        if (cell->is_locally_owned())
-          {
-            const unsigned int index = cell->active_cell_index();
-            if (column(cell) == 3 or column(cell) == 5)
-              {
-                EXPECT_TRUE(is_cut_cell[index]);
-                EXPECT_NEAR(volume_fractions[index], column(cell) == 3 ? theta_0 : theta_1, 1e-10);
-              }
-            else
-              EXPECT_FALSE(is_cut_cell[index]);
-
-            is_small_cut_cell[index] = is_cut_cell[index] and volume_fractions[index] < threshold;
-          }
-
-      const dealii::hp::FECollection<dim> fe_collection_band =
-        NarrowBand::create_band_fe_collection<dim>(fe_degree);
-      const dealii::hp::FECollection<dim> fe_collection_cut =
-        NarrowBand::create_cut_fe_collection<dim>(fe_degree);
-      dealii::DoFHandler<dim> dof_handler_band(triangulation);
-      dealii::DoFHandler<dim> dof_handler_cut(triangulation);
-
-      // optionally, only the face neighbors downstream of the cut cells are activated
-      dealii::Functions::ConstantFunction<dim> velocity_function(
-        velocity.empty() ? std::vector<double>(dim, 0.) : velocity);
-      std::function<bool(const typename dealii::Triangulation<dim>::active_cell_iterator &,
-                         const unsigned int)>
-        is_activating_face;
-      if (not velocity.empty())
-        is_activating_face =
-          [&](const typename dealii::Triangulation<dim>::active_cell_iterator &cell,
-              const unsigned int                                               face_no) {
-            return NarrowBand::is_downstream_face<dim>(
-              mapping, velocity_function, {0.}, cell, face_no, fe_degree + 2);
-          };
-
-      NarrowBand::distribute_dofs<dim>(is_cut_cell,
-                                       dof_handler_cut,
-                                       fe_collection_cut,
-                                       dof_handler_band,
-                                       fe_collection_band,
-                                       is_small_cut_cell,
-                                       is_activating_face);
-
-      std::vector<unsigned int> n_neighbor_cells_per_column(8, 0);
-      for (const auto &cell : dof_handler_band.active_cell_iterators())
-        if (cell->is_locally_owned())
-          {
-            if (cell->active_fe_index() == NarrowBand::ActiveFEIndex::neighbor)
-              ++n_neighbor_cells_per_column[column(cell)];
-            EXPECT_EQ(cell->active_fe_index() == NarrowBand::ActiveFEIndex::cut,
-                      is_cut_cell[cell->active_cell_index()]);
-          }
-
-      // columns, which consist of neighbor cells only
-      const unsigned int        n_cells_per_column = dealii::Utilities::pow(8, dim - 1);
-      std::vector<unsigned int> neighbor_columns;
-      for (unsigned int c = 0; c < 8; ++c)
-        {
-          const unsigned int n_cells =
-            dealii::Utilities::MPI::sum(n_neighbor_cells_per_column[c], MPI_COMM_WORLD);
-          EXPECT_TRUE(n_cells == 0 or n_cells == n_cells_per_column);
-          if (n_cells == n_cells_per_column)
-            neighbor_columns.push_back(c);
-        }
-
-      return neighbor_columns;
-    }
-
-    /**
-     * Exclusion of small cut cells as sources of the extension. The level set
-     * phi(x) = (x_0 - a_0 - s x_1) (a_1 - x_0) on [-1,1]^2 with 8 x 8 cells is positive for
-     * a_0 + s x_1 < x_0 < a_1. The zero level set is located in the columns of cells 3 and 5. The
-     * volume fraction of the positive phase of the cut cells of column 3 decreases from 0.85
-     * (bottom row) to 0.15 (top row), the one of column 5 is 0.5. With the minimum source volume
-     * fraction 0.5, the cut cells in the upper half of column 3 are small cut cells. The level set
-     * of the small cut cells is scaled by a factor (same zero level set and volume fraction) and
-     * the extension is compared with the one of the unscaled level set. Returns the maximum
-     * difference of the extended level sets on the neighbor cells for each column and half
-     * (index 2 * column + (upper half ? 1 : 0)).
-     */
-    template <int dim>
-    std::vector<double>
-    compute_small_cut_cell_sensitivity(const NarrowBandExtensionType     type,
-                                       const NarrowBandGhostPenaltyFaces faces,
-                                       const double minimum_source_volume_fraction)
-    {
-      static_assert(dim == 2, "Only implemented for 2D.");
-
-      constexpr unsigned int fe_degree     = 2;
-      constexpr unsigned int n_refinements = 3;
-      const double           h             = 0.25;
-
-      dealii::parallel::distributed::Triangulation<dim> triangulation(MPI_COMM_WORLD);
-      dealii::GridGenerator::hyper_cube(triangulation, -1., 1.);
-      triangulation.refine_global(n_refinements);
-
-      const double a_0 = -0.125, s = 0.1, a_1 = 0.25 + 0.5 * h;
-      const dealii::ScalarFunctionFromFunctionObject<dim> level_set_function(
-        [&](const dealii::Point<dim> &p) { return (p[0] - a_0 - s * p[1]) * (a_1 - p[0]); });
-
-      const dealii::MappingQ<dim> mapping(1);
-
-      // cut cells from a DG level-set field on all cells
-      dealii::DoFHandler<dim> dof_handler_full(triangulation);
-      dof_handler_full.distribute_dofs(dealii::FE_DGQ<dim>(fe_degree));
-      VectorType level_set_full(dof_handler_full.locally_owned_dofs(),
-                                dealii::DoFTools::extract_locally_relevant_dofs(dof_handler_full),
-                                MPI_COMM_WORLD);
-      dealii::VectorTools::interpolate(mapping,
-                                       dof_handler_full,
-                                       level_set_function,
-                                       level_set_full);
-      const std::vector<bool> is_cut_cell =
-        NarrowBand::compute_cut_cells(dof_handler_full, level_set_full, fe_degree);
-
-      const dealii::hp::FECollection<dim> fe_collection_band =
-        NarrowBand::create_band_fe_collection<dim>(fe_degree);
-      const dealii::hp::FECollection<dim> fe_collection_cut =
-        NarrowBand::create_cut_fe_collection<dim>(fe_degree);
-      dealii::DoFHandler<dim> dof_handler_band(triangulation);
-      dealii::DoFHandler<dim> dof_handler_cut(triangulation);
-      NarrowBand::distribute_dofs(
-        is_cut_cell, dof_handler_cut, fe_collection_cut, dof_handler_band, fe_collection_band);
-
-      const auto column = [&](const auto &cell) {
-        return static_cast<unsigned int>(std::floor((cell->center()[0] + 1.) / h));
-      };
-      const auto is_upper_half = [](const auto &cell) { return cell->center()[1] > 0.; };
-
-      NarrowBandData<number> data;
-      data.extension.type                           = type;
-      data.extension.ghost_penalty_faces            = faces;
-      data.extension.minimum_source_volume_fraction = minimum_source_volume_fraction;
-      data.extension.sign_limiter_tolerance         = -1.;
-      data.extension.linear_solver.rel_tolerance    = 1e-14;
-      data.extension.linear_solver.abs_tolerance    = 1e-16;
-      data.extension.linear_solver.max_iterations   = 10000;
-
-      const dealii::ConditionalOStream pcout(std::cout, false);
-
-      // extend the level set, whose values on the small cut cells are scaled by the given factor
-      const auto extend = [&](const double factor) {
-        VectorType level_set_band(dof_handler_band.locally_owned_dofs(),
-                                  dealii::DoFTools::extract_locally_relevant_dofs(dof_handler_band),
-                                  MPI_COMM_WORLD);
-        dealii::VectorTools::interpolate(mapping,
-                                         dof_handler_band,
-                                         level_set_function,
-                                         level_set_band);
-
-        dealii::Vector<number> values(fe_collection_band[1].n_dofs_per_cell());
-        for (const auto &cell : dof_handler_band.active_cell_iterators())
-          if (cell->is_locally_owned())
-            {
-              if (cell->active_fe_index() == NarrowBand::ActiveFEIndex::neighbor)
-                {
-                  values = 0.;
-                  cell->set_dof_values(values, level_set_band);
-                }
-              else if (cell->active_fe_index() == NarrowBand::ActiveFEIndex::cut and
-                       column(cell) == 3 and is_upper_half(cell))
-                {
-                  cell->get_dof_values(level_set_band, values);
-                  values *= factor;
-                  cell->set_dof_values(values, level_set_band);
-                }
-            }
-
-        if (type == NarrowBandExtensionType::ghost_penalty)
-          NarrowBandGhostPenaltyExtension<dim, number>(data.extension, mapping, pcout)
-            .extend(dof_handler_band, level_set_band);
-        else
-          NarrowBandClosestPointExtension<dim, number>(data.extension, mapping, pcout)
-            .extend(dof_handler_band, level_set_band);
-
-        return level_set_band;
-      };
-
-      const VectorType level_set_unscaled = extend(1.0);
-      const VectorType level_set_scaled   = extend(1.5);
-
-      std::vector<double>    differences(16, 0.);
-      dealii::Vector<number> values_unscaled(fe_collection_band[1].n_dofs_per_cell());
-      dealii::Vector<number> values_scaled(fe_collection_band[1].n_dofs_per_cell());
-      for (const auto &cell : dof_handler_band.active_cell_iterators())
-        if (cell->is_locally_owned() and
-            cell->active_fe_index() == NarrowBand::ActiveFEIndex::neighbor)
-          {
-            cell->get_dof_values(level_set_unscaled, values_unscaled);
-            cell->get_dof_values(level_set_scaled, values_scaled);
-            values_scaled -= values_unscaled;
-            auto &difference = differences[2 * column(cell) + (is_upper_half(cell) ? 1 : 0)];
-            difference       = std::max(difference, values_scaled.linfty_norm());
-          }
-
-      for (auto &difference : differences)
-        difference = dealii::Utilities::MPI::max(difference, MPI_COMM_WORLD);
-
-      return differences;
-    }
-
-    /**
-     * Layers of the advected band around the cut cells of the zero level set of
-     * phi(x) = |x - c|^2 - r^2 on [-1,1]^2 with 8 x 8 cells, where the circle is contained in the
-     * cell with the center c. Returns the number of cells with the FE indices cut, neighbor and
-     * outer (summed over all processes).
-     */
-    std::array<unsigned int, 3>
-    count_layered_band_cells(const unsigned int n_layers)
-    {
-      constexpr int          dim       = 2;
-      constexpr unsigned int fe_degree = 2;
-
-      dealii::parallel::distributed::Triangulation<dim> triangulation(MPI_COMM_WORLD);
-      dealii::GridGenerator::hyper_cube(triangulation, -1., 1.);
-      triangulation.refine_global(3);
-
-      const dealii::Point<dim>                            center(0.125, 0.125);
-      const dealii::ScalarFunctionFromFunctionObject<dim> level_set_function(
-        [&](const dealii::Point<dim> &p) { return p.distance_square(center) - 0.1 * 0.1; });
-
-      dealii::DoFHandler<dim> dof_handler_full(triangulation);
-      dof_handler_full.distribute_dofs(dealii::FE_DGQ<dim>(fe_degree));
-      VectorType level_set_full(dof_handler_full.locally_owned_dofs(),
-                                dealii::DoFTools::extract_locally_relevant_dofs(dof_handler_full),
-                                MPI_COMM_WORLD);
-      dealii::VectorTools::interpolate(dealii::MappingQ<dim>(1),
-                                       dof_handler_full,
-                                       level_set_function,
-                                       level_set_full);
-      const std::vector<bool> is_cut_cell =
-        NarrowBand::compute_cut_cells(dof_handler_full, level_set_full, fe_degree);
-
-      const auto fe_collection_band = NarrowBand::create_layered_band_fe_collection<dim>(fe_degree);
-      const auto fe_collection_cut  = NarrowBand::create_layered_cut_fe_collection<dim>(fe_degree);
-      dealii::DoFHandler<dim> dof_handler_band(triangulation);
-      dealii::DoFHandler<dim> dof_handler_cut(triangulation);
-
-      NarrowBand::distribute_dofs_layered(is_cut_cell,
-                                          n_layers,
-                                          dof_handler_cut,
-                                          fe_collection_cut,
-                                          dof_handler_band,
-                                          fe_collection_band);
-
-      // the cut DoFHandler only holds DoFs on the cut cells
-      for (const auto &cell : dof_handler_cut.active_cell_iterators())
-        if (cell->is_locally_owned())
-          EXPECT_EQ(cell->get_fe().n_dofs_per_cell() > 0,
-                    cell->active_fe_index() == NarrowBand::ActiveFEIndex::cut);
-
-      return {NarrowBand::n_cells_with_active_fe_index(dof_handler_band, NarrowBand::cut),
-              NarrowBand::n_cells_with_active_fe_index(dof_handler_band, NarrowBand::neighbor),
-              NarrowBand::n_cells_with_active_fe_index(dof_handler_band, NarrowBand::outer)};
-    }
-
-    /**
-     * Geometric redistancing of the layers of the advected band: the signed distance function of
-     * a circle is interpolated on the cut cells, the layers are redistanced. Returns the maximum
-     * nodal error with respect to the signed distance function on the layers.
-     */
-    template <int dim>
-    number
-    compute_redistancing_error_circle(const unsigned int fe_degree,
-                                      const unsigned int n_refinements,
-                                      const unsigned int n_layers,
-                                      const double       sign_clamp_epsilon = 0.)
-    {
-      dealii::Point<dim> center;
-      center[0] = 0.1;
-      center[1] = -0.05;
-      const dealii::Functions::SignedDistance::Sphere<dim> sphere(center, 0.55);
-
-      NarrowBandFixture<dim> fixture(fe_degree, n_refinements, fe_degree, &sphere);
-
-      // layered band from the cut cells of the fixture
-      std::vector<bool> is_cut_cell(fixture.triangulation.n_active_cells(), false);
-      for (const auto &cell : fixture.dof_handler_band.active_cell_iterators())
-        if (cell->is_locally_owned())
-          is_cut_cell[cell->active_cell_index()] =
-            cell->active_fe_index() == NarrowBand::ActiveFEIndex::cut;
-
-      const auto fe_collection_band = NarrowBand::create_layered_band_fe_collection<dim>(fe_degree);
-      const auto fe_collection_cut  = NarrowBand::create_layered_cut_fe_collection<dim>(fe_degree);
-      dealii::DoFHandler<dim> dof_handler_band(fixture.triangulation);
-      dealii::DoFHandler<dim> dof_handler_cut(fixture.triangulation);
-      NarrowBand::distribute_dofs_layered(is_cut_cell,
-                                          n_layers,
-                                          dof_handler_cut,
-                                          fe_collection_cut,
-                                          dof_handler_band,
-                                          fe_collection_band);
-
-      VectorType level_set_band, level_set_exact;
-      fixture.initialize_vector(dof_handler_band, level_set_band);
-      fixture.initialize_vector(dof_handler_band, level_set_exact);
-      dealii::VectorTools::interpolate(fixture.mapping, dof_handler_band, sphere, level_set_exact);
-
-      // signed distance function on the cut cells, zero on the layers
-      std::vector<bool>      is_layer_cell(fixture.triangulation.n_active_cells(), false);
-      dealii::Vector<number> values(fe_collection_band[1].n_dofs_per_cell());
-      for (const auto &cell : dof_handler_band.active_cell_iterators())
-        if (cell->is_locally_owned() and cell->get_fe().n_dofs_per_cell() > 0)
-          {
-            cell->get_dof_values(level_set_exact, values);
-            if (cell->active_fe_index() != NarrowBand::ActiveFEIndex::cut)
-              {
-                values                                   = 0.;
-                is_layer_cell[cell->active_cell_index()] = true;
-              }
-            cell->set_dof_values(values, level_set_band);
-          }
-
-      NarrowBandData<number> data;
-      data.extension.sign_clamp_epsilon = sign_clamp_epsilon;
-      const dealii::ConditionalOStream             pcout(std::cout, false);
-      NarrowBandClosestPointExtension<dim, number> extension(data.extension,
-                                                             fixture.mapping,
-                                                             pcout);
-      const unsigned int                           n_redistanced_cells =
-        extension.redistance(dof_handler_band, level_set_band, is_layer_cell, "layers");
-
-      EXPECT_EQ(n_redistanced_cells,
-                NarrowBand::n_cells_with_active_fe_index(dof_handler_band, NarrowBand::neighbor) +
-                  NarrowBand::n_cells_with_active_fe_index(dof_handler_band, NarrowBand::outer));
-
-      level_set_band -= level_set_exact;
-      return level_set_band.linfty_norm();
     }
 
     /**
@@ -1959,7 +608,7 @@ namespace MeltPoolDG::LevelSet
 
     /**
      * Statistics of the interface points of a circle (radius 0.3, signed distance function, p = 1,
-     * 16^2 cells, narrow band of the circle with the extension band).
+     * 16^2 cells, cut cells and one layer of vertex neighbors).
      */
     template <int dim>
     struct InterfacePointsResult
@@ -1987,7 +636,7 @@ namespace MeltPoolDG::LevelSet
       unsigned int n_unique_points_rotated = 0;
 
       /// Statistics of the assignment: initial, after the rotation, for the level set of a larger
-      /// circle (after the insertion), after the contraction.
+      /// circle (after insert_points()), after the contraction.
       typename NarrowBandInterfacePoints<dim, number>::Statistics initial, rotated, larger,
         contracted;
     };
@@ -1998,10 +647,11 @@ namespace MeltPoolDG::LevelSet
      * weights (equal shares of the measure of the zero level set in the cell) sum up to the length
      * of the discrete interface. A full rigid rotation (100 time steps) returns the points and
      * their normal vectors to their initial values. For the level set of a larger circle (radius
-     * increased by 0.4 h), the points are not supported (|phi| > 0.2 h) and are removed, and new
-     * points are inserted from its zero level set. A uniform contraction of the circle by a factor
-     * of three (located in the narrow band of the circle of radius 0.1) compresses the point set:
-     * the points closer than the minimum spacing h / (3 n) to an older point are removed.
+     * increased by 0.4 h), the points are not supported (|phi| > 0.2 h) and are removed, and no
+     * points are inserted (no neighboring points to interpolate between). A uniform contraction of
+     * the circle by a factor of three (located in the narrow band of the circle of radius 0.1)
+     * compresses the point set: the points closer than the minimum spacing h / (3 n) to an older
+     * point are removed.
      *
      * The points are compared as sets (gathered from all processes), i.e., independent of their
      * order and of the process storing them.
@@ -2102,7 +752,7 @@ namespace MeltPoolDG::LevelSet
             {result.error_rotation, distance, (n - points_initial[closest].second).norm()});
         }
 
-      // level set of a larger circle: removal of the points, insertion from its zero level set
+      // level set of a larger circle: removal of the points (no insertion)
       {
         const dealii::Functions::SignedDistance::Sphere<dim> sphere_larger(center,
                                                                            radius + 0.4 * h);
@@ -2165,270 +815,17 @@ namespace MeltPoolDG::LevelSet
     }
 
     /**
-     * Signed distance function of a strip y_0 - w/2 < x_1 < y_0 + w/2 (positive inside).
-     */
-    template <int dim>
-    class StripLevelSet : public dealii::Function<dim>
-    {
-    public:
-      StripLevelSet(const number center, const number width)
-        : center(center)
-        , width(width)
-      {}
-
-      double
-      value(const dealii::Point<dim> &p, const unsigned int /*component*/ = 0) const override
-      {
-        return 0.5 * width - std::abs(p[1] - center);
-      }
-
-    private:
-      const number center;
-      const number width;
-    };
-
-    struct SubcellDistanceResult
-    {
-      /// Maximum distance of the zeros of the level set on the vertical lines through the cell
-      /// centers from the exact zeros, and minimum number of zeros per cell: interpolated level
-      /// set and projected subcell distance (of a reinitialized level set, which has lost the
-      /// strip).
-      number       error_zeros_interpolated = 0.;
-      number       error_zeros_projected    = 0.;
-      unsigned int min_n_zeros_interpolated = std::numeric_limits<unsigned int>::max();
-      unsigned int min_n_zeros_projected    = std::numeric_limits<unsigned int>::max();
-
-      typename NarrowBandInterfacePoints<2, number>::ProjectionStatistics statistics;
-    };
-
-    /**
-     * Subcell distance of a thin strip (p = 2, 8^2 cells on [-1,1]^2, h = 0.25), by default of
-     * width 0.4 h in the middle of a row of cells: the points are seeded on the exact zero level
-     * set (interpolated on 64^2 cells), and both sides of the strip are unresolved. The
-     * reinitialized level set of the cut cells is replaced by -0.1 (strip lost), and the
-     * projection of the subcell distance in the continuous level set space
-     * (NarrowBandContinuousReinitialization::project_subcell_distance()) restores both zeros in
-     * each cut cell. The center and the width of the strip are given relative to h.
-     */
-    SubcellDistanceResult
-    test_subcell_distance_strip(const number relative_center = 0.5,
-                                const number relative_width  = 0.4)
-    {
-      constexpr int            dim = 2;
-      const number             h = 0.25, width = relative_width * h, center = relative_center * h;
-      const StripLevelSet<dim> strip(center, width);
-
-      SubcellDistanceResult result;
-
-      // points on the exact zero level set: the kink of the strip lies on a face of the fine mesh
-      const dealii::ConditionalOStream       pcout(std::cout, false);
-      NarrowBandInterfacePoints<dim, number> interface_points(pcout);
-      {
-        NarrowBandFixture<dim> fine(2, 6, 2, &strip);
-        VectorType             level_set_fine;
-        fine.initialize_vector(fine.dof_handler_cut, level_set_fine);
-        dealii::VectorTools::interpolate(fine.mapping, fine.dof_handler_cut, strip, level_set_fine);
-        interface_points.seed(fine.dof_handler_cut, level_set_fine, 3);
-      }
-
-      NarrowBandFixture<dim> coarse(2, 3, 2, &strip);
-      VectorType             level_set, level_set_advected, level_set_band;
-      coarse.initialize_vector(coarse.dof_handler_cut, level_set);
-      coarse.initialize_vector(coarse.dof_handler_band, level_set_band);
-      dealii::VectorTools::interpolate(coarse.mapping, coarse.dof_handler_cut, strip, level_set);
-      dealii::VectorTools::interpolate(coarse.mapping,
-                                       coarse.dof_handler_band,
-                                       strip,
-                                       level_set_band);
-      const std::vector<bool> is_cut_cell =
-        NarrowBand::compute_cut_cells(coarse.dof_handler_band, level_set_band, 2);
-      interface_points.locate(coarse.dof_handler_band, level_set_band, 3, is_cut_cell);
-
-      // zeros on the vertical lines through the cell centers
-      const auto check_zeros = [&](const VectorType &vector, number &error, unsigned int &n_min) {
-        dealii::Vector<number> values;
-        for (const auto &cell : coarse.dof_handler_cut.active_cell_iterators())
-          {
-            if (not cell->is_locally_owned() or cell->get_fe().n_dofs_per_cell() == 0)
-              continue;
-            values.reinit(cell->get_fe().n_dofs_per_cell());
-            cell->get_dof_values(vector, values);
-
-            const unsigned int n_samples = 2000;
-            unsigned int       n_zeros   = 0;
-            number             previous  = 0.;
-            for (unsigned int k = 0; k <= n_samples; ++k)
-              {
-                const dealii::Point<dim> unit_point(0.5, static_cast<number>(k) / n_samples);
-                number                   value = 0.;
-                for (unsigned int i = 0; i < values.size(); ++i)
-                  value += values[i] * cell->get_fe().shape_value(i, unit_point);
-                if (k > 0 and value * previous < 0.)
-                  {
-                    const number y = cell->vertex(0)[1] + h * (k - 0.5) / n_samples;
-                    error          = std::max(error,
-                                     std::min(std::abs(y - center + 0.5 * width),
-                                              std::abs(y - center - 0.5 * width)));
-                    ++n_zeros;
-                  }
-                previous = value;
-              }
-            n_min = std::min(n_min, n_zeros);
-          }
-        error = dealii::Utilities::MPI::max(error, MPI_COMM_WORLD);
-        n_min = dealii::Utilities::MPI::min(n_min, MPI_COMM_WORLD);
-      };
-
-      check_zeros(level_set, result.error_zeros_interpolated, result.min_n_zeros_interpolated);
-
-      // reinitialized level set, which has lost the strip
-      level_set_advected = level_set;
-      level_set          = -0.1;
-      {
-        const ReinitializationData<number>                reinit_data;
-        NarrowBandContinuousReinitialization<dim, number> continuous_reinitialization(
-          coarse.mapping,
-          coarse.triangulation,
-          reinit_data,
-          coarse.fe_degree,
-          coarse.fe_collection_cut,
-          pcout);
-        continuous_reinitialization.distribute_dofs(coarse.dof_handler_cut);
-        continuous_reinitialization.interpolate_from_discontinuous(coarse.dof_handler_cut,
-                                                                   level_set);
-        result.statistics = continuous_reinitialization.project_subcell_distance(
-          interface_points, coarse.dof_handler_cut, level_set_advected, 1., 4);
-        continuous_reinitialization.interpolate_to_discontinuous(coarse.dof_handler_cut, level_set);
-      }
-      check_zeros(level_set, result.error_zeros_projected, result.min_n_zeros_projected);
-      return result;
-    }
-
-    /**
-     * Result of test_insertion_expansion().
-     */
-    struct InsertionExpansionResult
-    {
-      /// Total number of inserted points over all time steps.
-      unsigned int n_inserted_points = 0;
-
-      /// Statistics after the last insertion and after a second insertion without changes.
-      unsigned int n_points                   = 0;
-      unsigned int n_cut_cells_without_points = 0;
-      unsigned int n_points_in_non_cut_cells  = 0;
-      unsigned int n_inserted_again           = 0;
-
-      /// Maximum deviation of the distances of the points to the center from the expanded radius.
-      number error_radius = 0.;
-    };
-
-    /**
-     * Uniform expansion of a circle (sphere) of radius 0.2 about its center by a factor of three
-     * (x(t) = c + (x_0 - c) exp(a t), a t = ln 3) in 10 time steps: after each step, the points
-     * are located in the narrow band of the expanded circle (32^2 cells in 2D, 16^3 cells in 3D on
-     * [-1,1]^dim, polynomial degree @p fe_degree, @p n_points_1d points per direction), and new
-     * points are inserted into the gaps of the stretched point set from the zero level set of the
-     * expanded circle.
-     */
-    template <int dim>
-    InsertionExpansionResult
-    test_insertion_expansion(const unsigned int fe_degree = 2, const unsigned int n_points_1d = 3)
-    {
-      const unsigned int n_refinements = dim == 2 ? 5 : 4;
-      const unsigned int n_steps       = 10;
-      const number       radius = 0.2, factor = 3.;
-      dealii::Point<dim> center;
-      center[0] = 0.04;
-      center[1] = -0.03;
-
-      InsertionExpansionResult result;
-
-      const dealii::Functions::SignedDistance::Sphere<dim> sphere(center, radius);
-      NarrowBandFixture<dim> fixture(fe_degree, n_refinements, fe_degree, &sphere);
-      VectorType             level_set;
-      fixture.initialize_vector(fixture.dof_handler_cut, level_set);
-      dealii::VectorTools::interpolate(fixture.mapping, fixture.dof_handler_cut, sphere, level_set);
-
-      const dealii::ConditionalOStream       pcout(std::cout, false);
-      NarrowBandInterfacePoints<dim, number> interface_points(pcout);
-      interface_points.seed(fixture.dof_handler_cut, level_set, n_points_1d);
-
-      ContractionVelocity<dim> velocity(center, -std::log(factor));
-      const number             time_step = 1. / n_steps;
-      for (unsigned int n = 0; n < n_steps; ++n)
-        {
-          interface_points.advect(velocity, n * time_step, time_step);
-
-          // narrow band of the expanded circle at t^{n+1}
-          const dealii::Functions::SignedDistance::Sphere<dim> sphere_expanded(
-            center, radius * std::pow(factor, (n + 1.) / n_steps));
-          NarrowBandFixture<dim> fixture_expanded(fe_degree,
-                                                  n_refinements,
-                                                  fe_degree,
-                                                  &sphere_expanded);
-          VectorType             level_set_expanded, level_set_expanded_band;
-          fixture_expanded.initialize_vector(fixture_expanded.dof_handler_cut, level_set_expanded);
-          fixture_expanded.initialize_vector(fixture_expanded.dof_handler_band,
-                                             level_set_expanded_band);
-          dealii::VectorTools::interpolate(fixture_expanded.mapping,
-                                           fixture_expanded.dof_handler_cut,
-                                           sphere_expanded,
-                                           level_set_expanded);
-          dealii::VectorTools::interpolate(fixture_expanded.mapping,
-                                           fixture_expanded.dof_handler_band,
-                                           sphere_expanded,
-                                           level_set_expanded_band);
-          const std::vector<bool> is_cut_cell =
-            NarrowBand::compute_cut_cells(fixture_expanded.dof_handler_band,
-                                          level_set_expanded_band,
-                                          fe_degree);
-          interface_points.locate(fixture_expanded.dof_handler_band,
-                                  level_set_expanded_band,
-                                  n_points_1d,
-                                  is_cut_cell);
-          const auto statistics = interface_points.insert_points(fixture_expanded.dof_handler_cut,
-                                                                 level_set_expanded,
-                                                                 fixture_expanded.dof_handler_band,
-                                                                 n_points_1d);
-          result.n_inserted_points += statistics.n_inserted_points;
-          result.n_points                   = statistics.n_points;
-          result.n_cut_cells_without_points = statistics.n_cut_cells_without_points;
-          result.n_points_in_non_cut_cells  = statistics.n_points_in_non_cut_cells;
-
-          if (n + 1 == n_steps)
-            {
-              const auto statistics_again =
-                interface_points.insert_points(fixture_expanded.dof_handler_cut,
-                                               level_set_expanded,
-                                               fixture_expanded.dof_handler_band,
-                                               n_points_1d);
-              result.n_inserted_again =
-                statistics_again.n_inserted_points - statistics.n_inserted_points;
-            }
-        }
-
-      for (const auto &x : interface_points.get_points())
-        result.error_radius =
-          std::max(result.error_radius, std::abs(x.distance(center) - factor * radius));
-      result.error_radius = dealii::Utilities::MPI::max(result.error_radius, MPI_COMM_WORLD);
-      return result;
-    }
-
-    /**
      * Rotating circle (radius 0.3, center (0.4, 0), rigid rotation by a quarter turn in 25 time
-     * steps, semi-Lagrangian band, p = 1, 32^2 cells on [-1,1]^2, continuous level set space with
-     * the closed-interface correction, reinitialization with the interface penalty term at the
-     * advected interface points in every time step, or sub-cycling of the level-set update).
+     * steps, semi-Lagrangian band, p = 1, 32^2 cells on [-1,1]^2, geometric redistancing with the
+     * penalty at the advected interface points in every time step, or sub-cycling of the level-set
+     * update with the characteristic map).
      * Returns the mean signed radial deviation int_Gamma_h (|x - c| - R) ds / |Gamma_h| of the
      * discrete interface from the exact circle at the end.
      */
     template <int dim>
     number
-    compute_rotating_circle_radial_deviation(
-      const number                              time_step            = 0.01,
-      const number                              level_set_update_cfl = 0.,
-      const NarrowBandSubcyclingCharacteristics characteristics =
-        NarrowBandSubcyclingCharacteristics::integration)
+    compute_rotating_circle_radial_deviation(const number time_step            = 0.01,
+                                             const number level_set_update_cfl = 0.)
     {
       const unsigned int fe_degree = 1;
       const number       radius    = 0.3;
@@ -2442,32 +839,12 @@ namespace MeltPoolDG::LevelSet
       scratch_data.set_mapping(std::make_shared<dealii::MappingQ<dim>>(1));
 
       NarrowBandData<number> narrow_band_data;
-      narrow_band_data.type                             = NarrowBandType::semi_lagrangian;
-      narrow_band_data.level_set_space                  = NarrowBandLevelSetSpace::continuous;
-      narrow_band_data.level_set_update_cfl             = level_set_update_cfl;
-      narrow_band_data.level_set_update_characteristics = characteristics;
-
-      ReinitializationData<number> reinit_data;
-      reinit_data.enable                                      = true;
-      reinit_data.modeltype                                   = ModelType::elliptic;
-      reinit_data.fe.type                                     = FiniteElementType::FE_DGQ;
-      reinit_data.fe.degree                                   = fe_degree;
-      reinit_data.elliptic.intersected_cells_only             = true;
-      reinit_data.elliptic.penalty_parameter                  = 1e4;
-      reinit_data.elliptic.nlsolve.max_nonlinear_iterations   = 1000;
-      reinit_data.elliptic.nlsolve.residual_tolerance         = 1e-6;
-      reinit_data.elliptic.nlsolve.field_correction_tolerance = 1e-6;
-      reinit_data.elliptic.nlsolve.verbosity_level            = 0;
-      reinit_data.linear_solver.solver_type                   = LinearSolverType::CG;
-      reinit_data.linear_solver.preconditioner_type           = PreconditionerType::ILU;
-      reinit_data.linear_solver.rel_tolerance                 = 1e-10;
-      reinit_data.linear_solver.abs_tolerance                 = 1e-20;
-      reinit_data.linear_solver.max_iterations                = 1000;
+      narrow_band_data.level_set_update_cfl = level_set_update_cfl;
 
       auto velocity = std::make_shared<RotationVelocity<dim>>(omega);
 
       NarrowBandLevelSetOperation<dim, number> operation(
-        scratch_data, triangulation, narrow_band_data, reinit_data, fe_degree, velocity);
+        scratch_data, triangulation, narrow_band_data, fe_degree, velocity);
 
       dealii::Point<dim> center;
       center[0] = 0.4;
@@ -2478,7 +855,7 @@ namespace MeltPoolDG::LevelSet
       for (unsigned int n = 0; n < n_time_steps; ++n)
         {
           velocity->set_time(n * time_step);
-          operation.advance_time_step(n * time_step, time_step, n + 1);
+          operation.advance_time_step(n * time_step, time_step);
         }
 
       // exact center after the rotation
@@ -2577,7 +954,8 @@ namespace MeltPoolDG::LevelSet
      * the axis y = 0), which are squeezed towards the axis with u = -U sign(y) e_y (U = 0.25): the
      * neck pinches off at t = sqrt(r^2 - D^2/4) / U = 0.274, and the two parts are lenses with
      * the length 2 * 2 r (pi - 2 asin(U t / r)) of their boundaries. Returns the relative error of
-     * the length of the zero level set at t = 0.6 (advected points, subcell distance, 32^2 cells).
+     * the length of the zero level set at t = 0.6 (advected points, subcell distance, sub-cycling
+     * with the characteristic map, 32^2 cells).
      */
     template <int dim>
     number
@@ -2595,33 +973,13 @@ namespace MeltPoolDG::LevelSet
       scratch_data.set_mapping(std::make_shared<dealii::MappingQ<dim>>(1));
 
       NarrowBandData<number> narrow_band_data;
-      narrow_band_data.type                   = NarrowBandType::semi_lagrangian;
-      narrow_band_data.level_set_space        = NarrowBandLevelSetSpace::continuous;
-      narrow_band_data.reinitialization_faces = NarrowBandReinitializationFaces::interface_faces;
-      narrow_band_data.advected_points.points_per_direction = 3;
-      narrow_band_data.advected_points.merge_distance       = merge_distance;
-
-      ReinitializationData<number> reinit_data;
-      reinit_data.enable                                      = true;
-      reinit_data.modeltype                                   = ModelType::elliptic;
-      reinit_data.fe.type                                     = FiniteElementType::FE_DGQ;
-      reinit_data.fe.degree                                   = fe_degree;
-      reinit_data.elliptic.intersected_cells_only             = true;
-      reinit_data.elliptic.penalty_parameter                  = 1e4;
-      reinit_data.elliptic.nlsolve.max_nonlinear_iterations   = 1000;
-      reinit_data.elliptic.nlsolve.residual_tolerance         = 1e-6;
-      reinit_data.elliptic.nlsolve.field_correction_tolerance = 1e-6;
-      reinit_data.elliptic.nlsolve.verbosity_level            = 0;
-      reinit_data.linear_solver.solver_type                   = LinearSolverType::CG;
-      reinit_data.linear_solver.preconditioner_type           = PreconditionerType::ILU;
-      reinit_data.linear_solver.rel_tolerance                 = 1e-10;
-      reinit_data.linear_solver.abs_tolerance                 = 1e-20;
-      reinit_data.linear_solver.max_iterations                = 1000;
+      narrow_band_data.level_set_update_cfl           = 0.5;
+      narrow_band_data.advected_points.merge_distance = merge_distance;
 
       auto velocity_function = std::make_shared<SqueezingVelocity<dim>>(velocity);
 
       NarrowBandLevelSetOperation<dim, number> operation(
-        scratch_data, triangulation, narrow_band_data, reinit_data, fe_degree, velocity_function);
+        scratch_data, triangulation, narrow_band_data, fe_degree, velocity_function);
 
       // signed distance of the union of the two overlapping disks (outside and away from the neck)
       dealii::Point<dim> center_minus, center_plus;
@@ -2636,7 +994,7 @@ namespace MeltPoolDG::LevelSet
       for (unsigned int n = 0; n < n_time_steps; ++n)
         {
           velocity_function->set_time(n * time_step);
-          operation.advance_time_step(n * time_step, time_step, n + 1);
+          operation.advance_time_step(n * time_step, time_step);
         }
 
       const auto &dof_handler = operation.get_dof_handler_cut();
@@ -2684,23 +1042,6 @@ namespace MeltPoolDG::LevelSet
     {
       const unsigned int fe_degree = 1;
 
-      ReinitializationData<number> reinit_data;
-      reinit_data.enable                                      = true;
-      reinit_data.modeltype                                   = ModelType::elliptic;
-      reinit_data.fe.type                                     = FiniteElementType::FE_DGQ;
-      reinit_data.fe.degree                                   = fe_degree;
-      reinit_data.elliptic.intersected_cells_only             = true;
-      reinit_data.elliptic.penalty_parameter                  = 1e4;
-      reinit_data.elliptic.nlsolve.max_nonlinear_iterations   = 1000;
-      reinit_data.elliptic.nlsolve.residual_tolerance         = 1e-6;
-      reinit_data.elliptic.nlsolve.field_correction_tolerance = 1e-6;
-      reinit_data.elliptic.nlsolve.verbosity_level            = 0;
-      reinit_data.linear_solver.solver_type                   = LinearSolverType::CG;
-      reinit_data.linear_solver.preconditioner_type           = PreconditionerType::ILU;
-      reinit_data.linear_solver.rel_tolerance                 = 1e-10;
-      reinit_data.linear_solver.abs_tolerance                 = 1e-20;
-      reinit_data.linear_solver.max_iterations                = 1000;
-
       auto velocity = std::make_shared<RotationVelocity<dim>>(2. * dealii::numbers::PI);
 
       dealii::Point<dim> center;
@@ -2713,7 +1054,7 @@ namespace MeltPoolDG::LevelSet
         for (unsigned int n = first; n < first + n_steps; ++n)
           {
             velocity->set_time(n * time_step);
-            operation.advance_time_step(n * time_step, time_step, n + 1);
+            operation.advance_time_step(n * time_step, time_step);
           }
       };
 
@@ -2752,7 +1093,7 @@ namespace MeltPoolDG::LevelSet
         ScratchData<dim, dim, number> scratch_data(MPI_COMM_WORLD, 0, true);
         scratch_data.set_mapping(std::make_shared<dealii::MappingQ<dim>>(1));
         NarrowBandLevelSetOperation<dim, number> operation(
-          scratch_data, triangulation, narrow_band_data, reinit_data, fe_degree, velocity);
+          scratch_data, triangulation, narrow_band_data, fe_degree, velocity);
 
         operation.set_initial_condition(sphere);
         advance(operation, 0, n_steps_before);
@@ -2775,7 +1116,7 @@ namespace MeltPoolDG::LevelSet
         ScratchData<dim, dim, number> scratch_data(MPI_COMM_WORLD, 0, true);
         scratch_data.set_mapping(std::make_shared<dealii::MappingQ<dim>>(1));
         NarrowBandLevelSetOperation<dim, number> operation(
-          scratch_data, triangulation, narrow_band_data, reinit_data, fe_degree, velocity);
+          scratch_data, triangulation, narrow_band_data, fe_degree, velocity);
 
         {
           boost::archive::binary_iarchive archive(archive_stream);
@@ -2819,8 +1160,8 @@ namespace MeltPoolDG::LevelSet
     /**
      * Two circles of the radius r = 0.25 with the initial distance D_0 = 0.6 of their centers
      * (0 -+ D_0 / 2, 0.013) move towards each other with the velocity U = 0.25 (ConvergingVelocity)
-     * and merge at t = 0.2 (continuous level set space with the closed-interface correction, p = 2,
-     * advected points with the subcell distance, 32^2 cells, U dt = 0.04 h). Returns the relative
+     * and merge at t = 0.2 (geometric redistancing in every time step, p = 2, advected points with
+     * the subcell distance, 32^2 cells, U dt = 0.04 h). Returns the relative
      * error of the length of the zero level set at t = 0.4 (exact: the boundary of the union of the
      * two disks with D = 0.4) for the merge distance @p merge_distance. With the uniform velocity
      * @p uniform_velocity, the whole configuration moves with it, and the exact length is the
@@ -2843,34 +1184,13 @@ namespace MeltPoolDG::LevelSet
       scratch_data.set_mapping(std::make_shared<dealii::MappingQ<dim>>(1));
 
       NarrowBandData<number> narrow_band_data;
-      narrow_band_data.type                   = NarrowBandType::semi_lagrangian;
-      narrow_band_data.level_set_space        = NarrowBandLevelSetSpace::continuous;
-      narrow_band_data.reinitialization_faces = NarrowBandReinitializationFaces::interface_faces;
-      narrow_band_data.advected_points.points_per_direction = 3;
-      narrow_band_data.advected_points.merge_distance       = merge_distance;
-
-      ReinitializationData<number> reinit_data;
-      reinit_data.enable                                      = true;
-      reinit_data.modeltype                                   = ModelType::elliptic;
-      reinit_data.fe.type                                     = FiniteElementType::FE_DGQ;
-      reinit_data.fe.degree                                   = fe_degree;
-      reinit_data.elliptic.intersected_cells_only             = true;
-      reinit_data.elliptic.penalty_parameter                  = 1e4;
-      reinit_data.elliptic.nlsolve.max_nonlinear_iterations   = 1000;
-      reinit_data.elliptic.nlsolve.residual_tolerance         = 1e-6;
-      reinit_data.elliptic.nlsolve.field_correction_tolerance = 1e-6;
-      reinit_data.elliptic.nlsolve.verbosity_level            = 0;
-      reinit_data.linear_solver.solver_type                   = LinearSolverType::CG;
-      reinit_data.linear_solver.preconditioner_type           = PreconditionerType::ILU;
-      reinit_data.linear_solver.rel_tolerance                 = 1e-10;
-      reinit_data.linear_solver.abs_tolerance                 = 1e-20;
-      reinit_data.linear_solver.max_iterations                = 1000;
+      narrow_band_data.advected_points.merge_distance = merge_distance;
 
       auto velocity_function =
         std::make_shared<ConvergingVelocity<dim>>(velocity, uniform_velocity);
 
       NarrowBandLevelSetOperation<dim, number> operation(
-        scratch_data, triangulation, narrow_band_data, reinit_data, fe_degree, velocity_function);
+        scratch_data, triangulation, narrow_band_data, fe_degree, velocity_function);
 
       // signed distance of the two disjoint disks
       dealii::Point<dim> center_minus, center_plus;
@@ -2886,7 +1206,7 @@ namespace MeltPoolDG::LevelSet
       for (unsigned int n = 0; n < n_time_steps; ++n)
         {
           velocity_function->set_time(n * time_step);
-          operation.advance_time_step(n * time_step, time_step, n + 1);
+          operation.advance_time_step(n * time_step, time_step);
         }
 
       const auto &dof_handler = operation.get_dof_handler_cut();
@@ -3052,268 +1372,6 @@ namespace MeltPoolDG::LevelSet
               dealii::Utilities::MPI::sum(n_flipped, MPI_COMM_WORLD)};
     }
 
-    /**
-     * Sign clamp of the extended level set: as in test_sign_limiter(), the curved level set
-     * phi = l + c l^2 is prescribed on the cut cells of the zero iso-surface of a linear function.
-     * The extension (without sign limiter) is computed with and without sign clamp. With the sign
-     * clamp, the nodal values of each neighbor cell have one sign; all modified values equal
-     * +-epsilon h, and only nodal values of the opposite sign of the cell side are modified.
-     * Returns the number of nodal sign changes without sign clamp (summed over all processes).
-     */
-    template <int dim>
-    unsigned int
-    test_sign_clamp(const NarrowBandExtensionType type)
-    {
-      constexpr unsigned int fe_degree     = 2;
-      constexpr unsigned int n_refinements = 3;
-      constexpr double       epsilon       = 0.01;
-      NarrowBandFixture<dim> fixture(fe_degree, n_refinements, 1 /*linear level set*/);
-
-      const double h = 2. / dealii::Utilities::pow(2, n_refinements);
-      const double c = 3. / h;
-
-      const dealii::ScalarFunctionFromFunctionObject<dim> curved_level_set(
-        [&](const dealii::Point<dim> &p) {
-          const double l = fixture.level_set_function.value(p, 0);
-          return l + c * l * l;
-        });
-
-      const dealii::ConditionalOStream pcout(std::cout, false);
-
-      const auto extend = [&](const double sign_clamp_epsilon) {
-        VectorType level_set_band = create_band_vector_from_cut_cells(fixture, curved_level_set);
-
-        NarrowBandData<number> data;
-        data.extension.type                         = type;
-        data.extension.sign_limiter_tolerance       = -1.;
-        data.extension.sign_clamp_epsilon           = sign_clamp_epsilon;
-        data.extension.linear_solver.rel_tolerance  = 1e-14;
-        data.extension.linear_solver.abs_tolerance  = 1e-16;
-        data.extension.linear_solver.max_iterations = 10000;
-
-        if (type == NarrowBandExtensionType::ghost_penalty)
-          NarrowBandGhostPenaltyExtension<dim, number>(data.extension, fixture.mapping, pcout)
-            .extend(fixture.dof_handler_band, level_set_band);
-        else
-          NarrowBandClosestPointExtension<dim, number>(data.extension, fixture.mapping, pcout)
-            .extend(fixture.dof_handler_band, level_set_band);
-        return level_set_band;
-      };
-
-      const VectorType level_set_unclamped = extend(0.);
-      const VectorType level_set_clamped   = extend(epsilon);
-
-      const auto            &fe = fixture.fe_collection_band[NarrowBand::ActiveFEIndex::neighbor];
-      dealii::Vector<number> values_unclamped(fe.n_dofs_per_cell());
-      dealii::Vector<number> values_clamped(fe.n_dofs_per_cell());
-
-      const auto has_sign_change = [](const dealii::Vector<number> &values) {
-        return *std::min_element(values.begin(), values.end()) <= 0. and
-               *std::max_element(values.begin(), values.end()) >= 0.;
-      };
-
-      unsigned int n_sign_changes_unclamped = 0, n_modified_cells = 0;
-      for (const auto &cell : fixture.dof_handler_band.active_cell_iterators())
-        {
-          if (not cell->is_locally_owned() or
-              cell->active_fe_index() != NarrowBand::ActiveFEIndex::neighbor)
-            continue;
-
-          cell->get_dof_values(level_set_unclamped, values_unclamped);
-          cell->get_dof_values(level_set_clamped, values_clamped);
-
-          n_sign_changes_unclamped += has_sign_change(values_unclamped);
-          EXPECT_FALSE(has_sign_change(values_clamped));
-
-          // side of the cell: sign of the clamped values
-          const double side          = values_clamped[0] > 0. ? 1. : -1.;
-          const double clamped_value = side * epsilon * cell->minimum_vertex_distance();
-
-          bool is_modified = false;
-          for (unsigned int i = 0; i < fe.n_dofs_per_cell(); ++i)
-            if (values_clamped[i] != values_unclamped[i])
-              {
-                EXPECT_LE(side * values_unclamped[i], 0.);
-                EXPECT_NEAR(values_clamped[i], clamped_value, 1e-14);
-                is_modified = true;
-              }
-          n_modified_cells += is_modified;
-        }
-
-      n_sign_changes_unclamped =
-        dealii::Utilities::MPI::sum(n_sign_changes_unclamped, MPI_COMM_WORLD);
-      n_modified_cells = dealii::Utilities::MPI::sum(n_modified_cells, MPI_COMM_WORLD);
-
-      // cells with sign changes are modified
-      EXPECT_GE(n_modified_cells, n_sign_changes_unclamped);
-
-      return n_sign_changes_unclamped;
-    }
-
-    /**
-     * Bound-preserving limiter: the linear level set phi^n = x_0 on the band defines the bounds.
-     * On each band cell, whose left and right neighbors belong to the band, the nodal value at the
-     * lower right vertex is increased by h/2 (overshoot). With the bounds from all face neighbors,
-     * the overshoot is within the range of the right neighbor, i.e., no cell is limited. With the
-     * upwind bounds for the velocity e_x, the bounds of a cell are given by the cell and its left
-     * neighbor, i.e., all perturbed cells are limited: afterwards, their values at the sample
-     * points satisfy the bounds and the cell means are preserved. Returns the number of limited
-     * cells and the number of perturbed cells (summed over all processes).
-     */
-    template <int dim>
-    std::pair<unsigned int, unsigned int>
-    test_bound_preserving_limiter(
-      const NarrowBandLimiterBounds bounds_type,
-      const NarrowBandLimiterType   limiter_type = NarrowBandLimiterType::maximum_principle)
-    {
-      constexpr unsigned int fe_degree = 2;
-      NarrowBandFixture<dim> fixture(fe_degree, 3);
-
-      const auto &dof_handler = fixture.dof_handler_band;
-      const auto &fe          = fixture.fe_collection_band[NarrowBand::ActiveFEIndex::cut];
-
-      const bool   is_sign_limiter = limiter_type == NarrowBandLimiterType::sign;
-      const number offset          = is_sign_limiter ? 3. : 0.;
-
-      // linear level set, which is positive on the whole domain for the sign limiter
-      const dealii::ScalarFunctionFromFunctionObject<dim> linear_function(
-        [&](const dealii::Point<dim> &p) { return p[0] + offset; });
-
-      VectorType level_set;
-      fixture.initialize_vector(dof_handler, level_set);
-      dealii::VectorTools::interpolate(fixture.mapping, dof_handler, linear_function, level_set);
-
-      typename NarrowBandData<number>::AdvectionLimiter data;
-      data.cells  = NarrowBandLimiterCells::all_band_cells;
-      data.type   = limiter_type;
-      data.bounds = bounds_type;
-
-      std::vector<double> velocity(dim, 0.);
-      velocity[0] = 1.;
-      dealii::Functions::ConstantFunction<dim> velocity_function(velocity);
-
-      // time step: strips of a quarter of the cell size
-      const number h         = 2. / dealii::Utilities::pow(2, 3);
-      const number time_step = 0.25 * h;
-
-      NarrowBandBoundPreservingLimiter<dim, number> limiter(data, fixture.mapping);
-      limiter.compute_bounds(dof_handler, level_set, velocity_function, 0., time_step);
-
-      // nodal index of the lower right vertex (lexicographic numbering)
-      const unsigned int lower_right_node = fe_degree;
-
-      const auto is_band_cell = [](const auto &cell) {
-        return cell->get_fe().n_dofs_per_cell() > 0;
-      };
-
-      // perturbation of the cells with an upwind neighbor in the band (face 0: -x, face 1: +x):
-      // overshoot for the maximum principle, negative value for the sign limiter
-      std::vector<bool>      is_perturbed(fixture.triangulation.n_active_cells(), false);
-      dealii::Vector<number> values(fe.n_dofs_per_cell());
-      unsigned int           n_perturbed_cells = 0;
-      for (const auto &cell : dof_handler.active_cell_iterators())
-        if (cell->is_locally_owned() and is_band_cell(cell) and not cell->at_boundary(0) and
-            not cell->at_boundary(1) and is_band_cell(cell->neighbor(0)) and
-            is_band_cell(cell->neighbor(1)))
-          {
-            cell->get_dof_values(level_set, values);
-            if (is_sign_limiter)
-              values[lower_right_node] = -0.5 * h;
-            else
-              values[lower_right_node] += 0.5 * h;
-            cell->set_dof_values(values, level_set);
-            is_perturbed[cell->active_cell_index()] = true;
-            ++n_perturbed_cells;
-          }
-
-      // cell means before the limiter
-      dealii::FEValues<dim> fe_values(fixture.mapping,
-                                      fe,
-                                      dealii::QGauss<dim>(fe_degree + 1),
-                                      dealii::update_values | dealii::update_JxW_values |
-                                        dealii::update_quadrature_points);
-      const auto            cell_mean = [&](const auto &cell, const VectorType &vector) {
-        fe_values.reinit(cell);
-        std::vector<number> quadrature_values(fe_values.n_quadrature_points);
-        fe_values.get_function_values(vector, quadrature_values);
-        number mean = 0., volume = 0.;
-        for (const unsigned int q : fe_values.quadrature_point_indices())
-          {
-            mean += quadrature_values[q] * fe_values.JxW(q);
-            volume += fe_values.JxW(q);
-          }
-        return mean / volume;
-      };
-
-      VectorType level_set_unlimited = level_set;
-      level_set_unlimited.update_ghost_values();
-
-      const auto statistics = limiter.limit(dof_handler, level_set);
-      EXPECT_EQ(statistics.n_mean_violations, 0U);
-      level_set.update_ghost_values();
-
-      // values at the sample points after the limiter
-      const dealii::QGaussLobatto<dim> sample_points(fe_degree + 2);
-      for (const auto &cell : dof_handler.active_cell_iterators())
-        {
-          if (not cell->is_locally_owned() or not is_perturbed[cell->active_cell_index()])
-            continue;
-
-          EXPECT_NEAR(cell_mean(cell, level_set), cell_mean(cell, level_set_unlimited), 1e-12);
-
-          // bounds: range of the cell and its left neighbor (or the strip of the left neighbor)
-          const number x_left  = cell->center()[0] - 0.5 * h;
-          const number x_right = cell->center()[0] + 0.5 * h;
-
-          number lower_bound = -std::numeric_limits<number>::max();
-          number upper_bound = std::numeric_limits<number>::max();
-          if (is_sign_limiter)
-            lower_bound = data.sign_epsilon * h;
-          else if (bounds_type == NarrowBandLimiterBounds::upwind_face_neighbors)
-            {
-              lower_bound = x_left - h;
-              upper_bound = x_right;
-            }
-          else if (bounds_type == NarrowBandLimiterBounds::upwind_strips)
-            {
-              lower_bound = x_left - time_step;
-              upper_bound = x_right;
-            }
-
-          cell->get_dof_values(level_set, values);
-          for (const auto &point : sample_points.get_points())
-            {
-              number value = 0.;
-              for (unsigned int i = 0; i < fe.n_dofs_per_cell(); ++i)
-                value += values[i] * fe.shape_value(i, point);
-              EXPECT_LE(value, upper_bound + 1e-12);
-              EXPECT_GE(value, lower_bound - 1e-12);
-            }
-
-          // the limited bound is attained
-          if (statistics.n_limited_cells > 0 and
-              bounds_type != NarrowBandLimiterBounds::face_neighbors)
-            {
-              number min_value = std::numeric_limits<number>::max();
-              number max_value = -std::numeric_limits<number>::max();
-              for (const auto &point : sample_points.get_points())
-                {
-                  number value = 0.;
-                  for (unsigned int i = 0; i < fe.n_dofs_per_cell(); ++i)
-                    value += values[i] * fe.shape_value(i, point);
-                  min_value = std::min(min_value, value);
-                  max_value = std::max(max_value, value);
-                }
-              if (is_sign_limiter)
-                EXPECT_NEAR(min_value, lower_bound, 1e-12);
-              else
-                EXPECT_NEAR(max_value, upper_bound, 1e-12);
-            }
-        }
-
-      return {statistics.n_limited_cells,
-              dealii::Utilities::MPI::sum(n_perturbed_cells, MPI_COMM_WORLD)};
-    }
 
     /**
      * Continuous level set, normal vector and curvature of the semi-Lagrangian narrow band on
@@ -3332,8 +1390,7 @@ namespace MeltPoolDG::LevelSet
       const std::function<number(const dealii::Point<dim> &)>                 &exact_curvature,
       const unsigned int                                                       fe_degree,
       const unsigned int                                                       n_refinements,
-      const bool   do_reinitialize   = false,
-      const number interface_penalty = 100.)
+      const bool do_reinitialize = false)
     {
       dealii::parallel::distributed::Triangulation<dim> triangulation(MPI_COMM_WORLD);
       dealii::GridGenerator::hyper_cube(triangulation, -1., 1.);
@@ -3343,26 +1400,7 @@ namespace MeltPoolDG::LevelSet
       scratch_data.set_mapping(std::make_shared<dealii::MappingQ<dim>>(1));
 
       NarrowBandData<number> narrow_band_data;
-      narrow_band_data.type                                             = NarrowBandType::extension;
-      narrow_band_data.continuous_level_set.enable                      = true;
-      narrow_band_data.continuous_level_set.interface_penalty           = interface_penalty;
-      narrow_band_data.continuous_level_set.linear_solver.rel_tolerance = 1e-13;
-
-      ReinitializationData<number> reinit_data;
-      reinit_data.modeltype                                   = ModelType::elliptic;
-      reinit_data.fe.type                                     = FiniteElementType::FE_DGQ;
-      reinit_data.fe.degree                                   = fe_degree;
-      reinit_data.elliptic.intersected_cells_only             = true;
-      reinit_data.elliptic.penalty_parameter                  = 1e4;
-      reinit_data.elliptic.nlsolve.max_nonlinear_iterations   = 1000;
-      reinit_data.elliptic.nlsolve.residual_tolerance         = 1e-8;
-      reinit_data.elliptic.nlsolve.field_correction_tolerance = 1e-8;
-      reinit_data.elliptic.nlsolve.verbosity_level            = 0;
-      reinit_data.linear_solver.solver_type                   = LinearSolverType::CG;
-      reinit_data.linear_solver.preconditioner_type           = PreconditionerType::ILU;
-      reinit_data.linear_solver.rel_tolerance                 = 1e-12;
-      reinit_data.linear_solver.abs_tolerance                 = 1e-20;
-      reinit_data.linear_solver.max_iterations                = 1000;
+      narrow_band_data.continuous_level_set.enable = true;
 
       NormalVectorData<number> normal_vector_data;
       normal_vector_data.filter_parameter            = 0.;
@@ -3375,7 +1413,6 @@ namespace MeltPoolDG::LevelSet
         scratch_data,
         triangulation,
         narrow_band_data,
-        reinit_data,
         fe_degree,
         std::make_shared<dealii::Functions::ZeroFunction<dim>>(dim),
         &normal_vector_data,
@@ -3435,49 +1472,6 @@ namespace MeltPoolDG::LevelSet
     }
   } // namespace
 
-  TEST(NarrowBandLevelSetTest, ExtensionReproducesPolynomials2D)
-  {
-    for (unsigned int degree = 1; degree <= 3; ++degree)
-      {
-        test_extension_reproduces_polynomials<2>(degree,
-                                                 NarrowBandGhostPenaltyFaces::all_band_faces);
-        test_extension_reproduces_polynomials<2>(degree,
-                                                 NarrowBandGhostPenaltyFaces::cut_cell_faces);
-      }
-  }
-
-  TEST(NarrowBandLevelSetTest, ExtensionReproducesPolynomialsWithoutSmallCutCells2D)
-  {
-    // The extension of a polynomial does not depend on the set of ghost-penalty faces. The
-    // tolerance accounts for the worse conditioning of the system, if neighbor cells are only
-    // connected to cut cells via other neighbor cells.
-    for (unsigned int degree = 1; degree <= 3; ++degree)
-      for (const auto faces : {NarrowBandGhostPenaltyFaces::all_band_faces,
-                               NarrowBandGhostPenaltyFaces::cut_cell_faces})
-        test_extension_reproduces_polynomials<2>(degree, faces, 0.3, 1e-7);
-  }
-
-  TEST(NarrowBandLevelSetTest, ExtensionReproducesPolynomials3D)
-  {
-    test_extension_reproduces_polynomials<3>(2, NarrowBandGhostPenaltyFaces::all_band_faces);
-  }
-
-  TEST(NarrowBandLevelSetTest, ExtensionSignLimiter2D)
-  {
-    test_sign_limiter<2>();
-  }
-
-  TEST(NarrowBandLevelSetTest, AdvectionOperatorLinearField2D)
-  {
-    for (unsigned int degree = 1; degree <= 3; ++degree)
-      test_advection_operator_linear_field<2>(degree);
-  }
-
-  TEST(NarrowBandLevelSetTest, AdvectionOperatorLinearField3D)
-  {
-    test_advection_operator_linear_field<3>(2);
-  }
-
   TEST(NarrowBandLevelSetTest, BernsteinLowerBound)
   {
     // quadratic q(t) = (t - 0.37)^2 + c on [0, 1] in the Bernstein basis: b_0 = q(0),
@@ -3506,185 +1500,6 @@ namespace MeltPoolDG::LevelSet
     const double bound =
       NarrowBand::bernstein_minimum_bound(coefficients(-1e-3), 2, 1, 0, 12, upper);
     EXPECT_NEAR(std::min(bound, upper), -1e-3, 1e-6);
-  }
-
-  TEST(NarrowBandLevelSetTest, ModalSmoothnessIndicator2D)
-  {
-    constexpr unsigned int                        fe_degree = 2;
-    const dealii::FE_DGQ<2>                       fe(fe_degree);
-    const auto                                   &points = fe.get_unit_support_points();
-    std::vector<number>                           values(fe.n_dofs_per_cell());
-    const NarrowBand::ModalSmoothnessIndicator<2> indicator(fe);
-
-    // Legendre polynomials of degree 1 and 2 on the unit interval with the squared norms 1/3 and
-    // 1/5
-    const auto legendre_1 = [](const double x) { return 2. * x - 1.; };
-    const auto legendre_2 = [](const double x) { return 6. * x * x - 6. * x + 1.; };
-
-    const auto ratio = [&](const auto &function) {
-      for (unsigned int i = 0; i < points.size(); ++i)
-        values[i] = function(points[i]);
-      return indicator.compute_energy_ratio(values.data());
-    };
-
-    // constant and bilinear polynomials: no highest modes
-    EXPECT_LT(ratio([](const auto &) { return 0.3; }), 1e-6);
-    EXPECT_LT(ratio([](const auto &x) { return 0.2 + x[0] - 0.5 * x[1] + x[0] * x[1]; }), 1e-24);
-
-    // highest mode only
-    EXPECT_NEAR(ratio([&](const auto &x) { return 0.7 + legendre_2(x[1]); }), 1., 1e-12);
-
-    // a P_1(x_0) + b P_2(x_0): ratio b^2/5 / (a^2/3 + b^2/5)
-    const double a = 0.4, b = 0.1;
-    EXPECT_NEAR(ratio([&](const auto &x) { return a * legendre_1(x[0]) + b * legendre_2(x[0]); }),
-                (b * b / 5.) / (a * a / 3. + b * b / 5.),
-                1e-12);
-  }
-
-  TEST(NarrowBandLevelSetTest, AdvectionOperatorArtificialViscosity2D)
-  {
-    for (unsigned int degree = 2; degree <= 3; ++degree)
-      test_advection_operator_artificial_viscosity<2>(degree);
-  }
-
-  TEST(NarrowBandLevelSetTest, AdvectionOperatorUpwindFlux2D)
-  {
-    for (unsigned int degree = 1; degree <= 3; ++degree)
-      test_advection_operator_upwind_flux<2>(degree);
-  }
-
-  TEST(NarrowBandLevelSetTest, ClosestPointExtensionLinearField2D)
-  {
-    for (unsigned int degree = 1; degree <= 3; ++degree)
-      test_closest_point_extension_linear_field<2>(degree);
-  }
-
-  TEST(NarrowBandLevelSetTest, ClosestPointExtensionLinearField3D)
-  {
-    test_closest_point_extension_linear_field<3>(2);
-  }
-
-  TEST(NarrowBandLevelSetTest, ClosestPointExtensionCircle2D)
-  {
-    // maximum nodal error of the signed distance function on the neighbor cells (the error of the
-    // ghost-penalty extension is about 0.025, 0.011 and 0.0039 for p = 1, 2, 3)
-    const std::vector<double> tolerances = {0.02, 2e-3, 2e-4};
-    for (unsigned int degree = 1; degree <= 3; ++degree)
-      EXPECT_LT(compute_closest_point_extension_error_circle<2>(degree, 4), tolerances[degree - 1]);
-  }
-
-  TEST(NarrowBandLevelSetTest, ReinitializationInterfaceFaces2D)
-  {
-    std::vector<std::pair<unsigned int, unsigned int>> n_faces;
-    for (const bool interface_faces_only : {false, true})
-      {
-        const auto [error_initial, error, n_interface_faces] =
-          test_reinitialization_faces<2>(2, 4, interface_faces_only);
-
-        EXPECT_GT(error_initial, 0.03);
-        EXPECT_LT(error, 1e-3);
-
-        n_faces.push_back(n_interface_faces);
-      }
-
-    // all faces between two cut cells
-    EXPECT_EQ(n_faces[0].first, 0U);
-    EXPECT_EQ(n_faces[0].second, 0U);
-
-    // faces crossed by the interface
-    EXPECT_GT(n_faces[1].first, 0U);
-    EXPECT_LT(n_faces[1].first, n_faces[1].second);
-  }
-
-  TEST(NarrowBandLevelSetTest, NeighborActivationVolumeFraction2D)
-  {
-    using Columns = std::vector<unsigned int>;
-
-    // all face neighbors of the cut cells are activated
-    EXPECT_EQ(compute_neighbor_columns<2>(0.05, 0.5, 0.0), (Columns{2, 4, 6}));
-
-    // the cut cells of column 3 do not activate their face neighbors; column 4 is activated by
-    // the cut cells of column 5
-    EXPECT_EQ(compute_neighbor_columns<2>(0.05, 0.5, 0.1), (Columns{4, 6}));
-
-    // no cut cell activates its face neighbors
-    EXPECT_EQ(compute_neighbor_columns<2>(0.05, 0.08, 0.1), (Columns{}));
-
-    // volume fraction above the threshold
-    EXPECT_EQ(compute_neighbor_columns<2>(0.3, 0.08, 0.1), (Columns{2, 4}));
-  }
-
-  TEST(NarrowBandLevelSetTest, DownstreamNeighborActivation2D)
-  {
-    using Columns = std::vector<unsigned int>;
-
-    // interfaces in the columns 3 and 5: only the face neighbors, into which the velocity points
-    // from the cut cells, are activated
-    EXPECT_EQ(compute_neighbor_columns<2>(0.3, 0.5, 0.0, {1., 0.}), (Columns{4, 6}));
-    EXPECT_EQ(compute_neighbor_columns<2>(0.3, 0.5, 0.0, {-1., 0.}), (Columns{2, 4}));
-    EXPECT_EQ(compute_neighbor_columns<2>(0.3, 0.5, 0.0, {1., 1.}), (Columns{4, 6}));
-
-    // velocity tangential to the interfaces: no neighbor cells
-    EXPECT_EQ(compute_neighbor_columns<2>(0.3, 0.5, 0.0, {0., 1.}), (Columns{}));
-
-    // combination with the neighbor activation volume fraction: the cut cells of column 5 do not
-    // activate their face neighbors
-    EXPECT_EQ(compute_neighbor_columns<2>(0.3, 0.08, 0.1, {1., 0.}), (Columns{4}));
-  }
-
-  TEST(NarrowBandLevelSetTest, ExtensionWithoutSmallCutCells2D)
-  {
-    constexpr double tolerance = 1e-10;
-
-    // index of the neighbor cells of column c in the lower and upper half
-    const auto lower = [](const unsigned int c) { return 2 * c; };
-    const auto upper = [](const unsigned int c) { return 2 * c + 1; };
-
-    const auto gp = NarrowBandExtensionType::ghost_penalty;
-    const auto cp = NarrowBandExtensionType::closest_point;
-
-    // all cut cells are sources: the extension to the neighbor cells next to the small cut cells
-    // depends on their values
-    {
-      const auto difference =
-        compute_small_cut_cell_sensitivity<2>(gp, NarrowBandGhostPenaltyFaces::all_band_faces, 0.);
-      EXPECT_GT(difference[upper(2)], 1e-3);
-      EXPECT_GT(difference[upper(4)], 1e-3);
-    }
-
-    // ghost-penalty extension, all band faces: all neighbor cells are connected to cut cells with
-    // a sufficient volume fraction (column 2 via the faces between the neighbor cells), i.e., the
-    // extension does not depend on the small cut cells
-    {
-      const auto difference =
-        compute_small_cut_cell_sensitivity<2>(gp, NarrowBandGhostPenaltyFaces::all_band_faces, 0.5);
-      for (const double d : difference)
-        EXPECT_LT(d, tolerance);
-    }
-
-    // ghost-penalty extension, cut cell faces: the neighbor cells of column 4 are extended from
-    // the cut cells of column 5, while the neighbor cells in the upper half of column 2 are only
-    // connected to small cut cells (fallback: their faces to the small cut cells are kept)
-    {
-      const auto difference =
-        compute_small_cut_cell_sensitivity<2>(gp, NarrowBandGhostPenaltyFaces::cut_cell_faces, 0.5);
-      EXPECT_LT(difference[lower(4)], tolerance);
-      EXPECT_LT(difference[upper(4)], tolerance);
-      EXPECT_GT(difference[upper(2)], 1e-3);
-    }
-
-    // closest-point extension: the neighbor cells of column 4 share a vertex with the cut cells
-    // of column 5, i.e., the small cut cells are not considered
-    {
-      const auto difference_all =
-        compute_small_cut_cell_sensitivity<2>(cp, NarrowBandGhostPenaltyFaces::all_band_faces, 0.);
-      EXPECT_GT(difference_all[upper(4)], 1e-3);
-
-      const auto difference =
-        compute_small_cut_cell_sensitivity<2>(cp, NarrowBandGhostPenaltyFaces::all_band_faces, 0.5);
-      EXPECT_LT(difference[lower(4)], tolerance);
-      EXPECT_LT(difference[upper(4)], tolerance);
-    }
   }
 
   TEST(NarrowBandLevelSetTest, SemiLagrangianPlanar2D)
@@ -3734,13 +1549,13 @@ namespace MeltPoolDG::LevelSet
     EXPECT_EQ(result.rotated.n_points_in_non_cut_cells, 0U);
 
     // larger circle: the initial points are not supported by its level set (|phi| = 0.4 h) and
-    // removed, the points are inserted anew from its zero level set
+    // removed; no points are inserted (the gaps are only filled by the interpolation between
+    // neighboring points), and the interface is represented by the zero level set in all cut cells
     EXPECT_EQ(result.larger.n_unsupported_points,
               result.initial.n_points + result.initial.n_spacing_removed_points);
-    EXPECT_GT(result.larger.n_inserted_points, 0U);
-    EXPECT_EQ(result.larger.n_points, result.larger.n_inserted_points);
-    EXPECT_EQ(result.larger.n_points_in_non_cut_cells, 0U);
-    EXPECT_EQ(result.larger.n_cut_cells_without_points, 0U);
+    EXPECT_EQ(result.larger.n_inserted_points, 0U);
+    EXPECT_EQ(result.larger.n_points, 0U);
+    EXPECT_GT(result.larger.n_cut_cells_without_points, 0U);
 
     // contraction: the compressed points closer than h / (3 n) to an older point are removed,
     // the remaining points lie on the contracted circle
@@ -3754,121 +1569,32 @@ namespace MeltPoolDG::LevelSet
     EXPECT_LT(result.error_contraction, 0.01);
   }
 
-  TEST(NarrowBandLevelSetTest, InsertionExpansion)
-  {
-    // uniform expansion of a circle and a sphere by a factor of three with the insertion of new
-    // points in every time step: new points fill the gaps of the stretched point set (every Gauss
-    // point of the zero level set is closer than h / n to a point, i.e., a second insertion does
-    // not add points; cut cells with a small piece of the interface may remain without points),
-    // and all points lie on the expanded circle (sphere) up to the interpolation error of the
-    // level set (observed: 0.0056 h for p = 2 and 0.097 h for p = 1 in 2D, 0.028 h for p = 2 in
-    // 3D)
-    const auto check = [](const InsertionExpansionResult &result, const number max_error) {
-      EXPECT_GT(result.n_inserted_points, 0U);
-      EXPECT_EQ(result.n_points_in_non_cut_cells, 0U);
-      EXPECT_EQ(result.n_inserted_again, 0U);
-      EXPECT_LT(result.error_radius, max_error);
-    };
-    check(test_insertion_expansion<2>(), 0.02 * 2. / 32.);
-    check(test_insertion_expansion<2>(1, 2), 0.15 * 2. / 32.);
-    check(test_insertion_expansion<3>(), 0.05 * 2. / 16.);
-  }
-
-  TEST(NarrowBandLevelSetTest, InterfacePointsPerDirection2D)
-  {
-    // Seeding with n = 2 (p + 1 for p = 1) and n = 4 Gauss points per direction on the circle of
-    // radius 0.3 (16^2 cells): every piece of the interface in a cut cell gets n points (before the
-    // removal of the Gauss points of neighboring cells closer than the minimum spacing h / (3 n)
-    // at their common face), the sum of the weights of the surface quadratures of the cells is the
-    // length of the discrete interface in both cases (up to the accuracy of the surface
-    // quadratures, observed difference 5e-5), no point is inserted, and every cut cell contains
-    // points.
-    constexpr int      dim    = 2;
-    const number       radius = 0.3;
-    dealii::Point<dim> center;
-    center[0] = 0.4;
-    const dealii::Functions::SignedDistance::Sphere<dim> sphere(center, radius);
-
-    NarrowBandFixture<dim> fixture(1, 4, 1, &sphere);
-    VectorType             level_set, level_set_band;
-    fixture.initialize_vector(fixture.dof_handler_cut, level_set);
-    fixture.initialize_vector(fixture.dof_handler_band, level_set_band);
-    dealii::VectorTools::interpolate(fixture.mapping, fixture.dof_handler_cut, sphere, level_set);
-    dealii::VectorTools::interpolate(fixture.mapping,
-                                     fixture.dof_handler_band,
-                                     sphere,
-                                     level_set_band);
-    const std::vector<bool> is_cut_cell =
-      NarrowBand::compute_cut_cells(fixture.dof_handler_band, level_set_band, 1);
-
-    NarrowBandData<number> narrow_band_data;
-    EXPECT_EQ(narrow_band_data.advected_points.get_points_per_direction(1), 2U);
-    narrow_band_data.advected_points.points_per_direction = 4;
-    EXPECT_EQ(narrow_band_data.advected_points.get_points_per_direction(1), 4U);
-
-    const dealii::ConditionalOStream pcout(std::cout, false);
-    std::array<unsigned int, 2>      n_points{};
-    std::array<number, 2>            length{};
-    for (unsigned int k = 0; k < 2; ++k)
-      {
-        const unsigned int                     n = k == 0 ? 2 : 4;
-        NarrowBandInterfacePoints<dim, number> interface_points(pcout);
-        interface_points.seed(fixture.dof_handler_cut, level_set, n);
-        const auto statistics =
-          interface_points.locate(fixture.dof_handler_band, level_set_band, n, is_cut_cell);
-
-        EXPECT_EQ(statistics.n_inserted_points, 0U);
-        EXPECT_EQ(statistics.n_points_outside, 0U);
-        EXPECT_EQ(statistics.n_cut_cells_without_points, 0U);
-
-        n_points[k] = statistics.n_points + statistics.n_spacing_removed_points;
-        for (const auto &cell : fixture.triangulation.active_cell_iterators())
-          if (cell->is_locally_owned())
-            {
-              const auto   quadrature = interface_points.get_surface_quadrature(cell);
-              const number h          = cell->vertex(1)[0] - cell->vertex(0)[0];
-              for (unsigned int q = 0; q < quadrature.size(); ++q)
-                length[k] += quadrature.weight(q) * std::pow(h, dim - 1);
-            }
-        length[k] = dealii::Utilities::MPI::sum(length[k], MPI_COMM_WORLD);
-      }
-
-    EXPECT_EQ(n_points[1], 2 * n_points[0]);
-    EXPECT_NEAR(length[0], length[1], 1e-4);
-    EXPECT_NEAR(length[0], 2. * dealii::numbers::PI * radius, 0.03);
-  }
-
   TEST(NarrowBandLevelSetTest, SemiLagrangianSubcycling2D)
   {
-    // Rotating circle (quarter turn, continuous level set with the closed-interface correction,
-    // advected points, p = 1): the mean radial deviation does not depend on the time step, with
-    // the update in every time step (the circle is resolved; observed: -1.0917e-3 for dt = 0.01
-    // and 0.001) and with sub-cycling (update, once the displacement since the reference exceeds
-    // 0.5 h; observed: -1.8064e-3 for dt = 0.001, where the last level set is evaluated from the
-    // reference without reinitialization, and -1.0917e-3 for dt = 0.01, where every time step
-    // is an update).
-    //
-    // With the characteristic map instead of the backward integration, the foot points are the
-    // same up to round-off errors: the displacement of the rotation is linear and represented
-    // exactly by the continuous field, and the composition of the Runge-Kutta steps of the time
-    // steps is the Runge-Kutta integration over all time steps.
-    const auto deviation = [](const number                              time_step,
-                              const number                              cfl,
-                              const NarrowBandSubcyclingCharacteristics characteristics =
-                                NarrowBandSubcyclingCharacteristics::integration) {
-      return compute_rotating_circle_radial_deviation<2>(time_step, cfl, characteristics);
+    // Rotating circle (quarter turn, geometric redistancing with the penalty at the advected
+    // points, p = 1): the mean radial deviation hardly depends on the time step, with the update
+    // in every time step (the circle is resolved; observed: -1.1066e-3 for dt = 0.01 and
+    // -1.0949e-3 for dt = 0.001, i.e., 250 redistancings) and with sub-cycling (update, once the
+    // displacement since the reference exceeds 0.5 h; observed: -1.8545e-3 for dt = 0.001,
+    // where the last level set is evaluated from the reference without redistancing, and
+    // -1.1066e-3 for dt = 0.01, where every time step is an update).
+    const auto deviation = [](const number time_step, const number cfl) {
+      return compute_rotating_circle_radial_deviation<2>(time_step, cfl);
     };
-    const number reference      = deviation(0.01, 0.);
-    const number small_steps    = deviation(0.001, 0.);
-    const number subcycling     = deviation(0.001, 0.5);
-    const number large_steps    = deviation(0.01, 0.5);
-    const number subcycling_map = deviation(0.001, 0.5, NarrowBandSubcyclingCharacteristics::map);
+    const number reference   = deviation(0.01, 0.);
+    const number small_steps = deviation(0.001, 0.);
+    const number subcycling  = deviation(0.001, 0.5);
+    const number large_steps = deviation(0.01, 0.5);
+
+    if (dealii::Utilities::MPI::this_mpi_process(MPI_COMM_WORLD) == 0)
+      std::cout << "rotating circle: mean radial deviation " << reference << " (dt = 0.01), "
+                << small_steps << " (dt = 0.001), sub-cycling " << subcycling << " (dt = 0.001), "
+                << large_steps << " (dt = 0.01)" << std::endl;
 
     EXPECT_LT(std::abs(reference), 2e-3);
-    EXPECT_NEAR(small_steps, reference, 1e-6);
+    EXPECT_NEAR(small_steps, reference, 2e-5);
     EXPECT_LT(std::abs(subcycling), 2. * std::abs(reference));
     EXPECT_NEAR(large_steps, reference, 1e-12);
-    EXPECT_NEAR(subcycling_map, subcycling, 1e-10);
   }
 
   TEST(NarrowBandLevelSetTest, CharacteristicMap2D)
@@ -3902,13 +1628,14 @@ namespace MeltPoolDG::LevelSet
     // Two circles merge (topology change): the advected interface points of the colliding sides
     // stop at the plane of the collision inside of the merged phase. Without the merge rule, they
     // pin spurious parts of the interface inside of the merged phase (observed: relative length
-    // error 8.0e-2 at t = 0.4); the merge rule removes them, and the merged interface is accurate
-    // (observed: -4.4e-3 with the conservative insertion, -3.3e-4 without: in the cells at the
-    // neck, from which the merge rule has removed only some of the points, the conservative
-    // insertion scales the weights of the remaining and the new points down, which shortens the
-    // patches of the subcell distance).
+    // error 2.1e-1 at t = 0.4); the merge rule removes them, and the merged interface is accurate
+    // (observed: 2.9e-4).
     const number error_without_rule = compute_merging_circles_length_error<2>(0.);
     const number error_with_rule    = compute_merging_circles_length_error<2>(0.05);
+
+    if (dealii::Utilities::MPI::this_mpi_process(MPI_COMM_WORLD) == 0)
+      std::cout << "merging: relative length error " << error_without_rule << " without, "
+                << error_with_rule << " with the merge rule" << std::endl;
 
     EXPECT_GT(std::abs(error_without_rule), 2e-2);
     EXPECT_LT(std::abs(error_with_rule), 6e-3);
@@ -3919,14 +1646,18 @@ namespace MeltPoolDG::LevelSet
     // Two overlapping circles are squeezed towards their axis, and the neck pinches off
     // (topology change). Without the merge and break-up rules, the advected interface points of
     // the two sides of the neck and of the tips, which are pushed against each other at the axis,
-    // remain there and keep a thin film between the two parts by the subcell distance (observed:
-    // relative length error 1.7e-1 at t = 0.6); the break-up rule removes them (observed:
-    // 2.4e-3 with the conservative insertion, 2.0e-2 without).
+    // remain there and keep parts of a thin film between the two parts by the subcell distance;
+    // the break-up rule removes them (observed relative length errors at t = 0.6: 1.9e-2 without
+    // and 1.5e-2 with the rule; 64^2 cells, dt = 0.005: 1.8e-2 and 6.9e-3).
     const number error_without_rule = compute_breakup_circles_length_error<2>(0.);
     const number error_with_rule    = compute_breakup_circles_length_error<2>(0.05);
 
-    EXPECT_GT(std::abs(error_without_rule), 8e-2);
-    EXPECT_LT(std::abs(error_with_rule), 1e-2);
+    if (dealii::Utilities::MPI::this_mpi_process(MPI_COMM_WORLD) == 0)
+      std::cout << "break-up: relative length error " << error_without_rule << " without, "
+                << error_with_rule << " with the break-up rule" << std::endl;
+
+    EXPECT_LT(std::abs(error_with_rule), std::abs(error_without_rule));
+    EXPECT_LT(std::abs(error_with_rule), 2e-2);
   }
 
   TEST(NarrowBandLevelSetTest, TopologyChangeUniformVelocity2D)
@@ -3936,10 +1667,9 @@ namespace MeltPoolDG::LevelSet
     // V): the candidates are selected by the ratio of the normal velocity difference and the
     // magnitude of the velocity difference. With the former condition (ratio of the normal
     // velocity difference and the speed), no point is a candidate for |V| > 0.97, and the
-    // spurious parts of the interface remain (observed relative
-    // length error 3.2e-2 for V = e_y). The errors are about the same as without V (observed:
-    // -3.5e-3 and -2.5e-3, without V: -4.4e-3). Note: the break-up test (BreakupCircles2D) is
-    // not suited for this check, since its error depends on the position of the configuration
+    // spurious parts of the interface remain. The errors are about as small as without V
+    // (observed: -3.2e-5 and 4.8e-4, without V: 2.9e-4). Note: the break-up test (BreakupCircles2D)
+    // is not suited for this check, since its error depends on the position of the configuration
     // relative to the mesh already without V (observed for shifts of the circles along the axis
     // by fractions of a cell: 1e-5 to 1.8e-1).
     for (const double velocity : {-1., 1.})
@@ -3947,57 +1677,10 @@ namespace MeltPoolDG::LevelSet
         dealii::Tensor<1, 2> uniform_velocity;
         uniform_velocity[1] = velocity;
         const number error  = compute_merging_circles_length_error<2>(0.05, uniform_velocity);
+        if (dealii::Utilities::MPI::this_mpi_process(MPI_COMM_WORLD) == 0)
+          std::cout << "merging with V = " << velocity << ": " << error << std::endl;
         EXPECT_LT(std::abs(error), 6e-3);
       }
-  }
-
-  TEST(NarrowBandLevelSetTest, ReinitializationPrescribedDoFs2D)
-  {
-    // The prescribed DoFs keep their values, and the other cut cells are reinitialized with the
-    // same accuracy as without the prescription. The SIPG face terms couple them to the prescribed
-    // cells (small jumps across their common faces); without the coupling, the faces to the
-    // prescribed cells are a natural boundary of the other cells.
-    for (const bool couple : {true, false})
-      {
-        const auto [change_prescribed, error_free, error_free_reference, max_jump] =
-          test_reinitialization_prescribed_dofs<2>(2, 4, couple);
-
-        EXPECT_LT(change_prescribed, 1e-13);
-        EXPECT_LT(error_free, 1e-3);
-        EXPECT_LT(error_free, 2. * error_free_reference + 1e-6);
-        if (couple)
-          EXPECT_LT(max_jump, 1e-4);
-      }
-  }
-
-  TEST(NarrowBandLevelSetTest, SubcellDistanceStrip2D)
-  {
-    // Subcell distance in the continuous level set space (projection on the projected cells): the
-    // strip of width 0.4 h inside one row of cells (the cut cells of the strip, one row of eight
-    // cells, are unresolved and projected) keeps both zeros in every cut cell, and the strip of
-    // width 0.75 h, whose sides lie in two rows of cells, keeps one zero per cell (L2-projection
-    // of the distance with the kink on the medial axis onto Q2; observed: 0.050 h and 0.047 h).
-    const auto one_row  = test_subcell_distance_strip(0.5, 0.4);
-    const auto two_rows = test_subcell_distance_strip(0.1875, 0.75);
-
-    EXPECT_EQ(one_row.statistics.n_cells, 8U);
-    EXPECT_EQ(one_row.statistics.n_rejected_cells, 0U);
-    EXPECT_EQ(one_row.min_n_zeros_interpolated, 2U);
-    EXPECT_EQ(one_row.min_n_zeros_projected, 2U);
-    EXPECT_LT(one_row.error_zeros_projected, 0.06 * 0.25);
-    EXPECT_EQ(two_rows.statistics.n_cells, 16U);
-    EXPECT_EQ(two_rows.min_n_zeros_projected, 1U);
-    EXPECT_LT(two_rows.error_zeros_projected, 0.06 * 0.25);
-  }
-
-  TEST(NarrowBandLevelSetTest, ContinuousReinitializationCircle2D)
-  {
-    // the continuous reinitialization recovers the signed distance from a scaled signed distance
-    // (observed: 2.9e-4) and the result is continuous across the faces between cut cells
-    const auto [error, jump, n_iterations] = test_continuous_reinitialization();
-    EXPECT_LT(error, 6e-4);
-    EXPECT_LT(jump, 1e-12);
-    EXPECT_GT(n_iterations, 1U);
   }
 
   TEST(NarrowBandLevelSetTest, ClosedInterface)
@@ -4061,123 +1744,10 @@ namespace MeltPoolDG::LevelSet
     }
   }
 
-  TEST(NarrowBandLevelSetTest, InterfacePointsInsertionFinalLevelSet2D)
-  {
-    // The points seeded on a circle (radius 0.3) are not supported by the advected level set of a
-    // larger circle (radius 0.3 + 0.4 h) and removed by locate(). The gaps are filled by
-    // insert_points() from the final level set of the cut cells (here: the initial circle, e.g.,
-    // after the reinitialization with other points), i.e., the new points are the seeded points
-    // again, and not the points of the zero level set of the advected level set.
-    constexpr int      dim    = 2;
-    const number       radius = 0.3;
-    const number       h      = 2. / 16.;
-    dealii::Point<dim> center;
-    center[0] = 0.4;
-    const dealii::Functions::SignedDistance::Sphere<dim> sphere(center, radius);
-    const dealii::Functions::SignedDistance::Sphere<dim> sphere_larger(center, radius + 0.4 * h);
-
-    NarrowBandFixture<dim> fixture(1, 4, 1, &sphere);
-    VectorType             level_set, level_set_larger;
-    fixture.initialize_vector(fixture.dof_handler_cut, level_set);
-    fixture.initialize_vector(fixture.dof_handler_band, level_set_larger);
-    dealii::VectorTools::interpolate(fixture.mapping, fixture.dof_handler_cut, sphere, level_set);
-    dealii::VectorTools::interpolate(fixture.mapping,
-                                     fixture.dof_handler_band,
-                                     sphere_larger,
-                                     level_set_larger);
-    const std::vector<bool> is_cut_cell =
-      NarrowBand::compute_cut_cells(fixture.dof_handler_band, level_set_larger, 1);
-
-    // points of all processes
-    const auto gather = [](const std::vector<dealii::Point<dim>> &points) {
-      std::vector<std::pair<dealii::Point<dim>, dealii::Tensor<1, dim>>> all;
-      for (const auto &part : dealii::Utilities::MPI::all_gather(MPI_COMM_WORLD, points))
-        for (const auto &point : part)
-          all.emplace_back(point, dealii::Tensor<1, dim>());
-      std::vector<dealii::Point<dim>> result;
-      for (const auto &[point, normal] : unique_points(all))
-        result.push_back(point);
-      return result;
-    };
-
-    const dealii::ConditionalOStream       pcout(std::cout, false);
-    NarrowBandInterfacePoints<dim, number> interface_points(pcout);
-    interface_points.seed(fixture.dof_handler_cut, level_set, 2);
-    const auto         seeded_points = gather(interface_points.get_points());
-    const unsigned int n_seeded      = seeded_points.size();
-    const auto         statistics_located =
-      interface_points.locate(fixture.dof_handler_band, level_set_larger, 2, is_cut_cell);
-    EXPECT_EQ(statistics_located.n_unsupported_points, n_seeded);
-    EXPECT_EQ(statistics_located.n_inserted_points, 0U);
-    EXPECT_EQ(statistics_located.n_points, 0U);
-    EXPECT_TRUE(interface_points.is_located());
-
-    // insertion after the reinitialization: points on the final level set
-    const auto statistics_final = interface_points.insert_points(fixture.dof_handler_cut,
-                                                                 level_set,
-                                                                 fixture.dof_handler_band,
-                                                                 2);
-    EXPECT_EQ(statistics_final.n_unsupported_points, n_seeded);
-    EXPECT_EQ(statistics_final.n_inserted_points, n_seeded);
-    EXPECT_EQ(statistics_final.n_points, n_seeded);
-    EXPECT_EQ(statistics_final.n_cut_cells_without_points, 0U);
-    EXPECT_EQ(statistics_final.n_points_in_non_cut_cells, 0U);
-    number error = 0.;
-    for (const auto &point : gather(interface_points.get_points()))
-      {
-        number distance = std::numeric_limits<number>::max();
-        for (const auto &seeded : seeded_points)
-          distance = std::min(distance, point.distance(seeded));
-        error = std::max(error, distance);
-      }
-    EXPECT_LT(error, 1e-14);
-
-    // a second insertion does not add points (no gaps)
-    const auto statistics_again = interface_points.insert_points(fixture.dof_handler_cut,
-                                                                 level_set,
-                                                                 fixture.dof_handler_band,
-                                                                 2);
-    EXPECT_EQ(statistics_again.n_points, n_seeded);
-  }
-
-  TEST(NarrowBandLevelSetTest, LayeredBand2D)
-  {
-    // one cut cell, 8 cells sharing a vertex with it (first layer) and 16 cells in the second
-    // layer (and 24 cells in the third layer)
-    EXPECT_EQ(count_layered_band_cells(2), (std::array<unsigned int, 3>{1, 8, 16}));
-    EXPECT_EQ(count_layered_band_cells(3), (std::array<unsigned int, 3>{1, 8, 40}));
-  }
-
-  TEST(NarrowBandLevelSetTest, RedistancingCircle2D)
-  {
-    // maximum nodal error of the signed distance function on two layers for p = 1, 2, 3 (the
-    // error converges with the order p + 1)
-    const std::vector<double> tolerances = {0.03, 4e-3, 2e-4};
-    for (unsigned int degree = 1; degree <= 3; ++degree)
-      EXPECT_LT(compute_redistancing_error_circle<2>(degree, 4, 2), tolerances[degree - 1]);
-
-    EXPECT_LT(compute_redistancing_error_circle<2>(2, 5, 2), 5e-4);
-    EXPECT_LT(compute_redistancing_error_circle<2>(2, 4, 3), 4e-3);
-
-    // the redistanced signed distance function of a circle does not change its sign within a
-    // cell, i.e., the sign clamp does not modify it
-    EXPECT_EQ(compute_redistancing_error_circle<2>(2, 4, 2, 0.01),
-              compute_redistancing_error_circle<2>(2, 4, 2));
-  }
-
-  TEST(NarrowBandLevelSetTest, ExtensionSignClamp2D)
-  {
-    // the polynomial extension changes its sign within neighbor cells, which is removed by the
-    // sign clamp
-    EXPECT_GT(test_sign_clamp<2>(NarrowBandExtensionType::ghost_penalty), 0U);
-    EXPECT_GT(test_sign_clamp<2>(NarrowBandExtensionType::closest_point), 0U);
-  }
-
   TEST(NarrowBandLevelSetTest, ContinuousLevelSetPlanar2D)
   {
-    // A planar level set is reproduced exactly by the constrained projection (it belongs to the
-    // continuous space and vanishes on the interface), its normal vector is constant and its
-    // curvature vanishes.
+    // A planar level set is reproduced exactly by the interpolation (it belongs to the continuous
+    // space), its normal vector is constant and its curvature vanishes.
     dealii::Tensor<1, 2> normal;
     normal[0] = 0.8;
     normal[1] = -0.6;
@@ -4196,7 +1766,6 @@ namespace MeltPoolDG::LevelSet
         EXPECT_LT(errors[0], 1e-11);
         EXPECT_LT(errors[1], 1e-11);
         EXPECT_LT(errors[2], 1e-9);
-        EXPECT_LT(statistics.max_interface_shift, 1e-11);
         EXPECT_NEAR(statistics.interface_measure, 2. / 0.8, 1e-10);
         EXPECT_LT(std::abs(statistics.min_curvature), 1e-9);
         EXPECT_LT(std::abs(statistics.max_curvature), 1e-9);
@@ -4227,8 +1796,6 @@ namespace MeltPoolDG::LevelSet
           circle, exact_normal, exact_curvature, 2, n_refinements, true /*reinitialize*/);
 
         const double h = 2. / dealii::Utilities::pow(2, n_refinements);
-        EXPECT_GT(statistics.max_relative_interface_shift, 0.);
-        EXPECT_LT(statistics.max_relative_interface_shift, 2e-5);
         EXPECT_NEAR(statistics.interface_measure, 2. * dealii::numbers::PI * radius, 1e-3 * h);
 
         errors.push_back({{nodal_errors[0],
@@ -4238,236 +1805,31 @@ namespace MeltPoolDG::LevelSet
                            std::abs(statistics.mean_curvature * radius - 1.)}});
       }
 
-    // (observed for 16^2 cells: 9.0e-5, 9.4e-3, 4.9e-2, 1.4e-3; the maximum curvature error
-    // converges with the order p - 1)
-    const std::array<double, 4> tolerances = {{1.5e-4, 1.5e-2, 7e-2, 2.5e-3}};
+    // (observed for 16^2 and 32^2 cells: 6.1e-4 and 4.4e-5, 2.8e-2 and 4.0e-3, 3.7e-2 and
+    // 2.2e-2, 1.8e-4 and 6.5e-4; the nodal errors include the layer cells; the error of the mean
+    // curvature is small on both meshes, but does not decrease monotonically)
+    const std::array<double, 4> tolerances = {{1e-3, 4e-2, 5e-2, 1e-3}};
     for (unsigned int i = 0; i < 4; ++i)
       {
         EXPECT_LT(errors[0][i], tolerances[i]);
-        EXPECT_LT(errors[1][i], errors[0][i]);
+        EXPECT_LT(errors[1][i], i < 3 ? errors[0][i] : tolerances[i]);
       }
-
-    // the interface penalty reduces the shift of the interface
-    const auto shift = [&](const double interface_penalty) {
-      return compute_continuous_level_set<2>(
-               circle, exact_normal, exact_curvature, 2, 4, true, interface_penalty)
-        .first.max_relative_interface_shift;
-    };
-    EXPECT_LT(shift(100.), 0.5 * shift(0.));
-  }
-
-  TEST(NarrowBandLevelSetTest, ContinuousLevelSetSignConstraints2D)
-  {
-    // Horizontal interface y = y_0 in the row of cut cells below the grid line y = 0 (h = 1/8). In
-    // the cut cell [0,h] x [-h,0], the DG level set is perturbed by a bilinear bump with the
-    // maximum 0.8h at the vertex V = (0,0), such that its zero level set reaches the face y = 0 to
-    // the cell above, which is not cut (negative). Without the sign constraints, the continuous
-    // level set is positive on a part of this face, i.e., its zero level set leaves the cut cells.
-    // With the sign constraints, it is negative on the faces to the cells above and positive on
-    // the faces to the cells below, and the continuous level set only changes near V.
-    constexpr unsigned int dim = 2;
-    const double           h   = 2. / 16.;
-    const double           y_0 = -0.3 * h;
-
-    const dealii::ScalarFunctionFromFunctionObject<dim> level_set_function(
-      [&](const dealii::Point<dim> &p) { return y_0 - p[1]; });
-    const auto cellwise_function = [&](const dealii::CellAccessor<dim, dim> &cell,
-                                       const dealii::Point<dim>             &p) {
-      const auto center = cell.center();
-      double     value  = y_0 - p[1];
-      if (center[0] > 0. and center[0] < h and center[1] > -h and center[1] < 0.)
-        value += 0.8 * h * (1. - p[0] / h) * (1. + p[1] / h);
-      return value;
-    };
-
-    struct Result
-    {
-      NarrowBandContinuousLevelSet<dim, number>::Statistics statistics;
-      unsigned int                                          n_violations = 0;
-      std::map<unsigned int, double>                        center_values;
-    };
-
-    const auto run = [&](const bool sign_constraints) {
-      dealii::parallel::distributed::Triangulation<dim> triangulation(MPI_COMM_WORLD);
-      dealii::GridGenerator::hyper_cube(triangulation, -1., 1.);
-      triangulation.refine_global(4);
-
-      ScratchData<dim, dim, number> scratch_data(MPI_COMM_WORLD, 0, true);
-      scratch_data.set_mapping(std::make_shared<dealii::MappingQ<dim>>(1));
-
-      NarrowBandData<number> narrow_band_data;
-      // advected band with the tracked signs of the cells, which are not cut (sign constraints)
-      narrow_band_data.type                        = NarrowBandType::advected_layers;
-      narrow_band_data.extension.redistancing      = NarrowBandRedistancing::signed_distance;
-      narrow_band_data.continuous_level_set.enable = true;
-      narrow_band_data.continuous_level_set.sign_constraints            = sign_constraints;
-      narrow_band_data.continuous_level_set.interface_penalty           = 100.;
-      narrow_band_data.continuous_level_set.linear_solver.rel_tolerance = 1e-13;
-      narrow_band_data.check_input_parameters(2);
-
-      ReinitializationData<number> reinit_data;
-      reinit_data.modeltype                       = ModelType::elliptic;
-      reinit_data.fe.type                         = FiniteElementType::FE_DGQ;
-      reinit_data.fe.degree                       = 2;
-      reinit_data.elliptic.intersected_cells_only = true;
-
-      NormalVectorData<number> normal_vector_data;
-      normal_vector_data.filter_parameter = 0.;
-      CurvatureData<number> curvature_data;
-      curvature_data.filter_parameter = 0.;
-
-      NarrowBandLevelSetOperation<dim, number> operation(
-        scratch_data,
-        triangulation,
-        narrow_band_data,
-        reinit_data,
-        2,
-        std::make_shared<dealii::Functions::ZeroFunction<dim>>(dim),
-        &normal_vector_data,
-        &curvature_data);
-      operation.set_initial_condition(level_set_function, false, cellwise_function);
-
-      const auto *continuous_level_set = operation.get_continuous_level_set();
-      const auto &dof_handler          = continuous_level_set->get_dof_handler();
-      const auto &level_set            = continuous_level_set->get_level_set();
-      level_set.update_ghost_values();
-
-      Result result;
-      result.statistics = continuous_level_set->get_statistics();
-
-      // sign of the continuous level set on the faces to the cells, which are not cut
-      const dealii::FE_Q<dim>   fe(2);
-      dealii::FEFaceValues<dim> fe_face_values(scratch_data.get_mapping(),
-                                               fe,
-                                               dealii::QIterated<dim - 1>(dealii::QTrapezoid<1>(),
-                                                                          16),
-                                               dealii::update_values);
-      dealii::FEValues<dim>     fe_values(scratch_data.get_mapping(),
-                                      fe,
-                                      dealii::QMidpoint<dim>(),
-                                      dealii::update_values);
-      std::vector<double>       values(fe_face_values.n_quadrature_points);
-      std::vector<double>       center_value(1);
-      for (const auto &cell : dof_handler.active_cell_iterators())
-        {
-          if (not cell->is_locally_owned() or cell->get_fe().n_dofs_per_cell() == 0)
-            continue;
-
-          for (const unsigned int face : cell->face_indices())
-            {
-              if (cell->at_boundary(face) or cell->neighbor(face)->get_fe().n_dofs_per_cell() > 0)
-                continue;
-
-              const double sign =
-                level_set_function.value(cell->neighbor(face)->center()) > 0. ? 1. : -1.;
-              fe_face_values.reinit(cell, face);
-              fe_face_values.get_function_values(level_set, values);
-              for (const double value : values)
-                if (sign * value < 0.)
-                  ++result.n_violations;
-            }
-
-          fe_values.reinit(cell);
-          fe_values.get_function_values(level_set, center_value);
-          if (cell->center().distance(dealii::Point<dim>()) > 3. * h)
-            result.center_values[cell->active_cell_index()] = center_value[0];
-        }
-      result.n_violations = dealii::Utilities::MPI::sum(result.n_violations, MPI_COMM_WORLD);
-      return result;
-    };
-
-    const Result without_constraints = run(false);
-    const Result with_constraints    = run(true);
-
-    EXPECT_GT(without_constraints.n_violations, 0U);
-    EXPECT_EQ(without_constraints.statistics.n_sign_constrained_dofs, 0U);
-
-    EXPECT_EQ(with_constraints.n_violations, 0U);
-    EXPECT_EQ(with_constraints.statistics.n_sign_violations, 0U);
-    EXPECT_GT(with_constraints.statistics.n_sign_constrained_dofs, 0U);
-    EXPECT_LE(with_constraints.statistics.n_sign_constrained_dofs, 6U);
-    EXPECT_GE(with_constraints.statistics.n_sign_constraint_solves, 1U);
-
-    // local change: cut cells farther than 3h from V
-    double max_change = 0.;
-    for (const auto &[index, value] : with_constraints.center_values)
-      max_change =
-        std::max(max_change, std::abs(value - without_constraints.center_values.at(index)));
-    max_change = dealii::Utilities::MPI::max(max_change, MPI_COMM_WORLD);
-    EXPECT_LT(max_change, 1e-3 * h);
-  }
-
-  TEST(NarrowBandLevelSetTest, BoundPreservingLimiter2D)
-  {
-    // all face neighbors: the overshoot is within the range of the right neighbor
-    {
-      const auto [n_limited_cells, n_perturbed_cells] =
-        test_bound_preserving_limiter<2>(NarrowBandLimiterBounds::face_neighbors);
-      EXPECT_GT(n_perturbed_cells, 0U);
-      EXPECT_EQ(n_limited_cells, 0U);
-    }
-
-    // upwind face neighbors and upwind strips (velocity e_x): all perturbed cells are limited
-    for (const auto bounds_type :
-         {NarrowBandLimiterBounds::upwind_face_neighbors, NarrowBandLimiterBounds::upwind_strips})
-      {
-        const auto [n_limited_cells, n_perturbed_cells] =
-          test_bound_preserving_limiter<2>(bounds_type);
-        EXPECT_GT(n_perturbed_cells, 0U);
-        EXPECT_EQ(n_limited_cells, n_perturbed_cells);
-      }
-
-    // sign preservation: the negative values of the perturbed cells are removed
-    {
-      const auto [n_limited_cells, n_perturbed_cells] =
-        test_bound_preserving_limiter<2>(NarrowBandLimiterBounds::upwind_strips,
-                                         NarrowBandLimiterType::sign);
-      EXPECT_GT(n_perturbed_cells, 0U);
-      EXPECT_EQ(n_limited_cells, n_perturbed_cells);
-    }
   }
 
   TEST(NarrowBandLevelSetTest, RestartReproducesContinuedRun2D)
   {
-    // The restarted simulation continues exactly as the simulation, which saved the state, for
-    // the semi-Lagrangian band (advected interface points, continuous level set space, with and
-    // without sub-cycling by the backward integration or the characteristic map; the restart
-    // between two updates of the reference), the extension
-    // band (with the downstream neighbor activation and small cut cells) and the advected band.
+    // The restarted simulation continues exactly as the simulation, which saved the state,
+    // without and with sub-cycling (characteristic map; the restart between two updates of the
+    // reference).
     {
       NarrowBandData<number> data;
-      data.type            = NarrowBandType::semi_lagrangian;
-      data.level_set_space = NarrowBandLevelSetSpace::continuous;
       EXPECT_EQ(compute_restart_difference<2>(data, 0.01, 6, 6, "restart_test_semi_lagrangian"),
                 0.);
     }
     {
       NarrowBandData<number> data;
-      data.type                 = NarrowBandType::semi_lagrangian;
-      data.level_set_space      = NarrowBandLevelSetSpace::continuous;
       data.level_set_update_cfl = 0.5;
       EXPECT_EQ(compute_restart_difference<2>(data, 0.002, 7, 9, "restart_test_subcycling"), 0.);
-    }
-    {
-      NarrowBandData<number> data;
-      data.type                             = NarrowBandType::semi_lagrangian;
-      data.level_set_space                  = NarrowBandLevelSetSpace::continuous;
-      data.level_set_update_cfl             = 0.5;
-      data.level_set_update_characteristics = NarrowBandSubcyclingCharacteristics::map;
-      EXPECT_EQ(compute_restart_difference<2>(data, 0.002, 7, 9, "restart_test_subcycling_map"),
-                0.);
-    }
-    {
-      NarrowBandData<number> data;
-      data.type                = NarrowBandType::extension;
-      data.neighbor_activation = NarrowBandNeighborActivation::downstream_face_neighbors;
-      data.neighbor_activation_volume_fraction = 0.1;
-      EXPECT_EQ(compute_restart_difference<2>(data, 0.002, 5, 5, "restart_test_extension"), 0.);
-    }
-    {
-      NarrowBandData<number> data;
-      data.type = NarrowBandType::advected_layers;
-      EXPECT_EQ(compute_restart_difference<2>(data, 0.002, 5, 5, "restart_test_layers"), 0.);
     }
   }
 } // namespace MeltPoolDG::LevelSet

@@ -14,13 +14,10 @@
 #include <deal.II/lac/la_parallel_vector.h>
 #include <deal.II/lac/trilinos_sparse_matrix.h>
 
-#include <deal.II/matrix_free/fe_point_evaluation.h>
-
 #include <meltpooldg/core/operator_base.hpp>
 #include <meltpooldg/core/scratch_data.hpp>
 #include <meltpooldg/cut/util.hpp>
 #include <meltpooldg/level_set/curvature_data.hpp>
-#include <meltpooldg/level_set/narrow_band_data.hpp>
 #include <meltpooldg/level_set/normal_vector_data.hpp>
 #include <meltpooldg/linear_algebra/preconditioner.hpp>
 #include <meltpooldg/post_processing/generic_data_out.hpp>
@@ -35,24 +32,16 @@ namespace MeltPoolDG::LevelSet
    * cut cells of the narrow band,
    *
    * $a(u, w) = (u, w)_{\Omega_\Gamma} + \sum_{K \in \mathcal{T}^\Gamma} \eta_K (\nabla u, \nabla
-   * w)_K + \sum_{K \in \mathcal{T}^\Gamma} \gamma_K (u, w)_{\Gamma \cap K}$,
+   * w)_K$,
    *
    * with the damping $\eta_K = c_\eta h_K^2$ (Helmholtz filter as in NormalVectorOperation and
-   * CurvatureOperation) and the interface penalty $\gamma_K = c_\gamma h_K$, where $h_K$ is the
-   * cell size and $\Gamma$ the interface described by the surface quadrature of
-   * @p mapping_info_surface. Here, $\Omega_\Gamma$ denotes the union of the cut cells
-   * $\mathcal{T}^\Gamma$. The boundary of $\Omega_\Gamma$ is a natural boundary.
+   * CurvatureOperation), where $h_K$ is the cell size. Here, $\Omega_\Gamma$ denotes the union of
+   * the cut cells $\mathcal{T}^\Gamma$. The boundary of $\Omega_\Gamma$ is a natural boundary.
    *
    * The field lives on an hp-DoFHandler with FE_Q elements on the cut cells (active FE index
    * NarrowBand::ActiveFEIndex::cut) and FE_Nothing elements (non-dominating) on all other cells,
    * i.e., the field is continuous across the faces between two cut cells. For a block vector, the
    * operator is applied to each block, e.g., to the components of a vector field.
-   *
-   * Optionally, a set of DoFs is constrained (set_constrained_dofs()): the operator then acts as
-   * $\begin{pmatrix} A_{II} & 0 \\ 0 & I \end{pmatrix}$, i.e., as the operator on the free DoFs
-   * $I$ and as the identity on the constrained DoFs, which remains symmetric and positive definite.
-   * The values of the constrained DoFs are prescribed by the right-hand side (elimination of
-   * inhomogeneous Dirichlet conditions without rebuilding the matrix-free data structures).
    */
   template <int dim, typename number>
   class NarrowBandContinuousMassOperator : public OperatorMatrixFree<dim, number>
@@ -64,8 +53,6 @@ namespace MeltPoolDG::LevelSet
     using VectorType          = dealii::LinearAlgebra::distributed::Vector<number>;
     using BlockVectorType     = dealii::LinearAlgebra::distributed::BlockVector<number>;
     using VectorizedArrayType = dealii::VectorizedArray<number>;
-    using MappingInfoType     = CutUtil::MappingInfoType<dim, number>;
-    using PointEvaluationType = dealii::FEPointEvaluation<1, dim, dim, VectorizedArrayType>;
 
     /**
      * @brief Constructor.
@@ -74,16 +61,11 @@ namespace MeltPoolDG::LevelSet
      * @param dof_idx Index of the hp-DoFHandler of the continuous field in @p scratch_data.
      * @param quad_idx Index of the quadrature rule in @p scratch_data.
      * @param damping_factor Factor $c_\eta$ of the damping $\eta_K = c_\eta h_K^2$.
-     * @param penalty_factor Factor $c_\gamma$ of the interface penalty $\gamma_K = c_\gamma h_K$.
-     * @param mapping_info_surface Surface quadrature of the interface $\Gamma$ (required if
-     * @p penalty_factor is not zero).
      */
     NarrowBandContinuousMassOperator(const ScratchData<dim, dim, number> &scratch_data,
                                      const unsigned int                   dof_idx,
                                      const unsigned int                   quad_idx,
-                                     const number                         damping_factor,
-                                     const number                         penalty_factor,
-                                     const MappingInfoType *mapping_info_surface = nullptr);
+                                     const number                         damping_factor);
 
     /**
      * @brief Update the internal data structures after the DoFs have been distributed and the
@@ -124,18 +106,6 @@ namespace MeltPoolDG::LevelSet
     compute_inverse_diagonal_from_matrixfree(BlockVectorType &diagonal) const final;
 
     /**
-     * @brief Constrain the DoFs with nonzero entries in @p mask (locally owned entries): the
-     * operator acts as the identity on these DoFs and ignores their values on the free DoFs. The
-     * system matrix of matrix-based preconditioners is computed with @p matrix_constraints, which
-     * have to contain the constrained DoFs (locally relevant) as homogeneous constraints. Both
-     * pointers have to remain valid while the DoFs are constrained; call with nullptr to remove
-     * the constraints.
-     */
-    void
-    set_constrained_dofs(const VectorType                        *mask,
-                         const dealii::AffineConstraints<number> *matrix_constraints);
-
-    /**
      * @brief Return true, if the range of cell batches belongs to the cut cells.
      */
     bool
@@ -149,25 +119,11 @@ namespace MeltPoolDG::LevelSet
 
   private:
     /**
-     * @brief Apply the operator without the constrained DoFs.
-     */
-    void
-    vmult_unconstrained(VectorType &dst, const VectorType &src) const;
-
-    /**
      * @brief Apply the cell contribution to the DoF values of @p phi (input: source values,
      * output: integrated values).
      */
     void
-    cell_operation(FECellIntegrator<dim, 1, number>           &phi,
-                   PointEvaluationType                        *point_eval,
-                   dealii::AlignedVector<VectorizedArrayType> &penalty_buffer) const;
-
-    /**
-     * @brief Create the point evaluator for the interface penalty (nullptr without penalty).
-     */
-    std::unique_ptr<PointEvaluationType>
-    create_point_evaluator() const;
+    cell_operation(FECellIntegrator<dim, 1, number> &phi) const;
 
     /// Scratch data.
     const ScratchData<dim, dim, number> &scratch_data;
@@ -178,52 +134,19 @@ namespace MeltPoolDG::LevelSet
     /// Factor of the damping.
     const number damping_factor;
 
-    /// Factor of the interface penalty.
-    const number penalty_factor;
-
-    /// Surface quadrature of the interface.
-    const MappingInfoType *mapping_info_surface;
-
-    /// FE of the cut cells; required by FEPointEvaluation.
-    std::unique_ptr<dealii::FE_Q<dim>> fe_point;
-
-    /// Number of DoFs per cut cell.
-    unsigned int n_dofs_per_cell = 0;
-
-    /// Damping eta_K and interface penalty gamma_K per cell batch.
+    /// Damping eta_K per cell batch.
     dealii::AlignedVector<VectorizedArrayType> damping;
-    dealii::AlignedVector<VectorizedArrayType> penalty;
-
-    /// Optional constrained DoFs (nonzero entries) and the constraints of the system matrix.
-    const VectorType                        *constrained_dof_mask = nullptr;
-    const dealii::AffineConstraints<number> *matrix_constraints   = nullptr;
-
-    /// Source vector with zero values on the constrained DoFs.
-    mutable VectorType src_free;
   };
 
   /**
    * @brief Continuous level-set field, normal vector and curvature on the cut cells of the narrow
-   * band (steps S6 and S7 of NarrowBandLevelSetOperation).
+   * band.
    *
-   * The DG level-set field $\phi_h$ of the narrow band is discontinuous across the faces of the
-   * cut cells. Thus, its zero level set $\Gamma_h$ is not closed and the quadrature rules of
-   * adjacent cut cells do not match at their common faces. This class computes a continuous
-   * level-set field $\psi_h \in V_h = \{ v \in C^0(\Omega_\Gamma) : v|_K \in Q_p(K), K \in
-   * \mathcal{T}^\Gamma \}$ on the union $\Omega_\Gamma$ of the cut cells by the constrained
-   * $L^2$-projection
-   *
-   * $\psi_h = \arg\min_{v \in V_h} \|v - \phi_h\|^2_{\Omega_\Gamma} + \sum_K \gamma_K
-   * \|v\|^2_{\Gamma_h \cap K}$, i.e., $(\psi_h, w)_{\Omega_\Gamma} + \sum_K \gamma_K (\psi_h,
-   * w)_{\Gamma_h \cap K} = (\phi_h, w)_{\Omega_\Gamma}$ for all $w \in V_h$,
-   *
-   * with the interface penalty $\gamma_K = c_\gamma h_K$ (NarrowBandData::ContinuousLevelSet).
-   * The penalty term pins the zero level set of $\psi_h$ to the zero level set $\Gamma_h$ of the
-   * DG field in a least-squares sense; it does not guarantee that the interface does not move,
-   * since a continuous field cannot vanish on the discontinuous $\Gamma_h$ in general. The
-   * maximum interface shift $\max_{\Gamma_h} |\psi_h| / |\nabla \psi_h|$ and the numbers of
-   * linear iterations of the projection, the normal vector and the curvature are reported
-   * (verbosity level 1). The continuous level set does not feed back into the DG level set.
+   * The level set $\phi_h$ of the semi-Lagrangian narrow band is continuous across the faces
+   * between the stored cells, but it is stored in a discontinuous space (FE_DGQ). This class
+   * interpolates it into the continuous space $V_h = \{ v \in C^0(\Omega_\Gamma) : v|_K \in
+   * Q_p(K), K \in \mathcal{T}^\Gamma \}$ on the union $\Omega_\Gamma$ of the stored cells,
+   * $\psi_h = \phi_h$ (exact, no linear system).
    *
    * From $\psi_h$, the normal vector and the curvature are computed in $V_h$ with the Helmholtz
    * filters of NormalVectorOperation and CurvatureOperation (damping $\eta_K = c h_K^2$ with the
@@ -240,29 +163,8 @@ namespace MeltPoolDG::LevelSet
    *   MeltPoolDG). Since $\boldsymbol{n}_h$ is continuous, the volume integral is the weak
    *   divergence.
    *
-   * Since $\psi_h$ is only defined on the cut cells, its zero level set is closed only if it does
-   * not leave $\Omega_\Gamma$. Where the DG level set jumps near a vertex of the boundary of
-   * $\Omega_\Gamma$, the projection may take the wrong sign at the nodes shared with a cell, which
-   * is not cut, so that the zero level set of $\psi_h$ cuts the corner of this cell. With the sign
-   * constraints (NarrowBandData::ContinuousLevelSet::sign_constraints), $\psi_h$ is required to
-   * have the sign $s_{K'}$ of each cell $K'$, which is not cut, on the closure of $K'$ (the signs
-   * of the semi-Lagrangian band, see compute()). After the projection, the regions of the cut
-   * cells shared with such cells (vertices, edges and faces) are checked for nodal values with
-   * $s_{K'} \psi_j \le 0$ and for sign changes between the nodes (on a lattice of $4p + 1$ points
-   * per direction). In a region with a violation, all nodal values are constrained (frozen), such
-   * that the next projection cannot change the region: to $\psi_j = s_{K'} \max(s_{K'} \psi_j, c
-   * h_K)$ (sign constraint offset $c$), and, if the sign still changes between the nodes, the
-   * nodal values in the interior of the region are raised to the smallest value $s_{K'} M$, $M =
-   * c h_K 2^k$, which removes the sign change, but at most to the maximum of the vertex values (for
-   * $p = 2$, this guarantees the sign by the nonnegative Bernstein coefficients). Then, the
-   * projection is solved again with these constraints (elimination in
-   * NarrowBandContinuousMassOperator). The check and the constrained projection are repeated at
-   * most five times. The constraints only change $\psi_h$ locally at the boundary of
-   * $\Omega_\Gamma$; the numbers of constrained nodal values, of constrained projections and of
-   * remaining violations are reported (verbosity level 1).
-   *
    * The boundary of $\Omega_\Gamma$ (faces to cells, which are not cut) is a natural boundary in
-   * all three problems. The curvature statistics (mean, minimum and maximum) at the quadrature
+   * both problems. The curvature statistics (mean, minimum and maximum) at the quadrature
    * points of the zero level set of $\psi_h$ are reported (verbosity level 1).
    *
    * The continuous fields live on an hp-DoFHandler with the same active FE indices as the cut
@@ -288,20 +190,12 @@ namespace MeltPoolDG::LevelSet
   public:
     using VectorType      = dealii::LinearAlgebra::distributed::Vector<number>;
     using BlockVectorType = dealii::LinearAlgebra::distributed::BlockVector<number>;
-    using MappingInfoType = CutUtil::MappingInfoType<dim, number>;
 
     /**
      * @brief Diagnostics of the last call of compute() (reduced over all processes).
      */
     struct Statistics
     {
-      /// Maximum shift max |psi_h| / |grad psi_h| at the quadrature points of the zero level set
-      /// of the DG level set.
-      number max_interface_shift = 0.;
-
-      /// Maximum interface shift relative to the cell size.
-      number max_relative_interface_shift = 0.;
-
       /// Measure of the zero level set of the continuous level set.
       number interface_measure = 0.;
 
@@ -311,25 +205,15 @@ namespace MeltPoolDG::LevelSet
       number min_curvature  = 0.;
       number max_curvature  = 0.;
 
-      /// Number of iterations of the linear solvers (projection: sum over the constrained
-      /// projections).
-      unsigned int n_iterations_projection = 0;
-      unsigned int n_iterations_normal     = 0;
-      unsigned int n_iterations_curvature  = 0;
-
-      /// Sign constraints: number of constrained nodal values, number of projections with
-      /// constraints and number of remaining violations (nodal values or faces with the wrong
-      /// sign).
-      unsigned int n_sign_constrained_dofs  = 0;
-      unsigned int n_sign_constraint_solves = 0;
-      unsigned int n_sign_violations        = 0;
+      /// Number of iterations of the linear solvers.
+      unsigned int n_iterations_normal    = 0;
+      unsigned int n_iterations_curvature = 0;
     };
 
     /**
      * @brief Constructor. Attaches the hp-DoFHandler of the continuous fields to @p scratch_data.
      *
      * @param scratch_data Scratch data of the narrow band.
-     * @param data Parameters of the continuous level set.
      * @param normal_vector_data Parameters of the normal vector.
      * @param curvature_data Parameters of the curvature.
      * @param fe_collection_cut FE collection of the cut DoFHandler of the narrow band.
@@ -337,8 +221,7 @@ namespace MeltPoolDG::LevelSet
      * @param cut_dof_idx Index of the cut DoFHandler in @p scratch_data.
      * @param quad_idx Index of the quadrature rule in @p scratch_data.
      */
-    NarrowBandContinuousLevelSet(ScratchData<dim, dim, number> &scratch_data,
-                                 const typename NarrowBandData<number>::ContinuousLevelSet &data,
+    NarrowBandContinuousLevelSet(ScratchData<dim, dim, number>       &scratch_data,
                                  const NormalVectorData<number>      &normal_vector_data,
                                  const CurvatureData<number>         &curvature_data,
                                  const dealii::hp::FECollection<dim> &fe_collection_cut,
@@ -362,21 +245,12 @@ namespace MeltPoolDG::LevelSet
     reinit();
 
     /**
-     * @brief Compute the continuous level set, the normal vector and the curvature from the DG
-     * level-set field on the cut cells.
-     *
-     * @param level_set_dg DG level-set field on the cut DoFHandler.
-     * @param cell_signs Signs (+1, -1, 0: unknown) of the cells, which are not cut, indexed by
-     * the active cell index (at least on the locally owned and ghost cells); required for the sign
-     * constraints.
-     * @param is_continuous If true, the DG level set is continuous across the faces between the
-     * cut cells (semi-Lagrangian band): the continuous level set is its nodal interpolation
-     * (exact, no linear system), and the sign constraints and the interface shift are skipped.
+     * @brief Compute the continuous level set (interpolation), the normal vector and the
+     * curvature from the level-set field on the cut DoFHandler, which is continuous across the
+     * faces between the stored cells.
      */
     void
-    compute(const VectorType       &level_set_dg,
-            const std::vector<int> *cell_signs    = nullptr,
-            const bool              is_continuous = false);
+    compute(const VectorType &level_set_dg);
 
     /**
      * @brief Continuous level-set field.
@@ -423,45 +297,11 @@ namespace MeltPoolDG::LevelSet
 
   private:
     /**
-     * @brief Constrained L2-projection of the DG level set.
-     */
-    void
-    project(const VectorType &level_set_dg);
-
-    /**
      * @brief Nodal interpolation of a DG level set, which is continuous across the faces between
      * the cut cells (average of the values of the adjacent cut cells at shared nodes).
      */
     void
     interpolate(const VectorType &level_set_dg);
-
-    /**
-     * @brief Sign constraints: set up the regions, in which the continuous level set has to have
-     * the sign of a cell, which is not cut, check the projection and repeat it with constraints.
-     */
-    void
-    enforce_sign_constraints(const std::vector<int> &cell_signs);
-
-    /**
-     * @brief Sign constraints: check the continuous level set in the regions and compute the
-     * required nodal values (maximum over all regions and processes) in @p required_positive and
-     * @p required_negative (magnitudes). Returns the number of violations (summed over all
-     * processes).
-     */
-    unsigned int
-    check_sign_constraints(VectorType &required_positive, VectorType &required_negative) const;
-
-    /**
-     * @brief Sign constraints: projection with the constrained nodal values.
-     */
-    void
-    project_with_sign_constraints();
-
-    /**
-     * @brief Maximum interface shift at the quadrature points of the DG interface.
-     */
-    void
-    compute_interface_shift(const VectorType &level_set_dg);
 
     /**
      * @brief Normal vector from the continuous level set.
@@ -491,9 +331,8 @@ namespace MeltPoolDG::LevelSet
     ScratchData<dim, dim, number> &scratch_data;
 
     /// Parameters.
-    const typename NarrowBandData<number>::ContinuousLevelSet data;
-    const NormalVectorData<number>                            normal_vector_data;
-    const CurvatureData<number>                               curvature_data;
+    const NormalVectorData<number> normal_vector_data;
+    const CurvatureData<number>    curvature_data;
 
     /// Polynomial degree.
     const unsigned int fe_degree;
@@ -515,19 +354,14 @@ namespace MeltPoolDG::LevelSet
     /// Index of the hp-DoFHandler in the scratch data.
     const unsigned int dof_idx;
 
-    /// Element of the cut cells; required by FEPointEvaluation.
+    /// Element of the cut cells.
     const dealii::FE_Q<dim> fe_point;
 
-    /// Surface quadrature of the zero level set of the DG level set (interface penalty).
-    MappingInfoType mapping_info_surface_dg;
-
-    /// Operators of the projection, the normal vector and the curvature.
-    NarrowBandContinuousMassOperator<dim, number> projection_operator;
+    /// Operators of the normal vector and the curvature.
     NarrowBandContinuousMassOperator<dim, number> normal_operator;
     NarrowBandContinuousMassOperator<dim, number> curvature_operator;
 
     /// Preconditioners.
-    Preconditioner<dim, VectorType, number>      projection_preconditioner;
     Preconditioner<dim, BlockVectorType, number> normal_preconditioner;
     Preconditioner<dim, VectorType, number>      curvature_preconditioner;
 
@@ -540,37 +374,6 @@ namespace MeltPoolDG::LevelSet
 
     /// Diagnostics.
     Statistics statistics;
-
-    /// Sign constraints: region of a locally owned cut cell (vertex, edge or face), which is
-    /// shared with a cell, which is not cut, with the sign of this cell, the cell-local indices of
-    /// the nodes and the indices of the sample points in the region.
-    struct SignRegion
-    {
-      int                       sign = 0;
-      std::vector<unsigned int> dofs;
-      std::vector<unsigned int> samples;
-    };
-
-    /// Sign constraints: locally owned cut cell with its regions.
-    struct SignCell
-    {
-      std::vector<dealii::types::global_dof_index> dof_indices;
-      number                                       offset = 0.;
-      std::vector<SignRegion>                      regions;
-    };
-
-    /// Sign constraints: cut cells with regions, the sample points on the boundary of the unit
-    /// cell and the values of the shape functions at the sample points.
-    std::vector<SignCell>            sign_cells;
-    std::vector<dealii::Point<dim>>  sign_sample_points;
-    std::vector<std::vector<number>> sign_sample_shape_values;
-
-    /// Sign constraints: constrained DoFs (nonzero entries), prescribed values, right-hand side
-    /// of the constrained projection and constraints of the system matrix.
-    VectorType                        sign_mask;
-    VectorType                        sign_values;
-    VectorType                        rhs_constrained;
-    dealii::AffineConstraints<number> sign_matrix_constraints;
 
     /// DoFHandler and vector of the vector-valued output of the normal vector.
     mutable dealii::DoFHandler<dim> dof_handler_vector;

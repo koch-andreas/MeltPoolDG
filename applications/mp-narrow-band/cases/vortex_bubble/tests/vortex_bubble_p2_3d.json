@@ -1,0 +1,37 @@
+{
+  "$schema": "../../../parameters.schema.json",
+  "base": {
+    "case name": "vortex_bubble",
+    "dimension": 3,
+    "global refinements": 4,
+    "do print parameters": false,
+    "fe": {
+      "degree": 2,
+      "type": "FE_DGQ"
+    },
+    "verbosity level": 0
+  },
+  "case specific": {
+    "center point": "0.35, 0.35, 0.35",
+    "radius": 0.15,
+    "T": 1.0
+  },
+  "time stepping": {
+    "start time": 0.0,
+    "end time": 1.0,
+    "time step size": 0.02
+  },
+  "output": {
+    "do user defined postprocessing": true,
+    "write frequency": 10,
+    "paraview": {
+      "enable": false
+    }
+  },
+  "narrow band": {
+    "level set update cfl": 0.5,
+    "continuous level set": {
+      "enable": true
+    }
+  }
+}

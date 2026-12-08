@@ -35,32 +35,8 @@
     }
   },
   "narrow band": {
-    "type": "semi_lagrangian",
-    "level set space": "continuous",
-    "reinitialization frequency": 1,
     "continuous level set": {
       "enable": true
-    }
-  },
-  "reinitialization": {
-    "type": "elliptic",
-    "linear solver": {
-      "solver type": "CG",
-      "preconditioner type": "ILU",
-      "max iterations": 1000,
-      "rel tolerance": 1e-08,
-      "abs tolerance": 1e-20,
-      "do matrix free": true
-    },
-    "elliptic": {
-      "intersected cells only": true,
-      "penalty parameter": 10000.0,
-      "nlsolve": {
-        "max nonlinear iterations": 1000,
-        "residual tolerance": 1e-05,
-        "field correction tolerance": 1e-05,
-        "verbosity level": 0
-      }
     }
   }
 }

@@ -1,0 +1,40 @@
+| t = 0.0000e+00: 64 cut cells, 210 neighbor cells                                 merging_circles |
+| area (phi>0): 3.9270210758e-01                                                   merging_circles |
+| interface length: 3.1416e+00  circularity: 7.0711e-01                            merging_circles |
+| exact area: 3.9269908170e-01  rel. error area: 7.7053e-06                        merging_circles |
+| exact length: 3.1416e+00  rel. error length: 5.8451e-06                          merging_circles |
+| gap: 1.0001e-01 (exact: 1.0000e-01)  neck: 0.0000e+00 (exact: 0.0000e+00)        merging_circles |
+| rel. L2 error signed distance: 8.3368e-04  L2 error |grad phi|-1: 1.5934e-03     merging_circles |
+| interface error L2: 2.4485e-05  max: 7.2248e-05  rel. error measure: 5.8451e-06  merging_circles |
+| t = 1.0000e-01: 0 cut cells, 266 neighbor cells                                  merging_circles |
+| area (phi>0): 3.9280506164e-01                                                   merging_circles |
+| interface length: 3.1420e+00  circularity: 7.0710e-01                            merging_circles |
+| exact area: 3.9269908170e-01  rel. error area: 2.6988e-04                        merging_circles |
+| exact length: 3.1416e+00  rel. error length: 1.3906e-04                          merging_circles |
+| gap: 4.9642e-02 (exact: 5.0000e-02)  neck: 0.0000e+00 (exact: 0.0000e+00)        merging_circles |
+| rel. L2 error signed distance: 4.3824e-03  L2 error |grad phi|-1: 5.1417e-03     merging_circles |
+| interface error L2: 8.0544e-05  max: 2.5172e-04  rel. error measure: 1.3906e-04  merging_circles |
+| t = 2.0000e-01: 0 cut cells, 252 neighbor cells                                  merging_circles |
+| area (phi>0): 3.9290957471e-01                                                   merging_circles |
+| interface length: 2.9882e+00  circularity: 7.4359e-01                            merging_circles |
+| exact area: 3.9269908170e-01  rel. error area: 5.3602e-04                        merging_circles |
+| exact length: 3.1416e+00  rel. error length: -4.8811e-02                         merging_circles |
+| gap: 0.0000e+00 (exact: 0.0000e+00)  neck: 4.0472e-02 (exact: 3.7253e-09)        merging_circles |
+| rel. L2 error signed distance: 9.7878e-02  L2 error |grad phi|-1: 4.4555e-02     merging_circles |
+| interface error L2: 3.7123e-04  max: 2.6697e-03  rel. error measure: -4.8811e-02 merging_circles |
+| t = 3.0000e-01: 0 cut cells, 244 neighbor cells                                  merging_circles |
+| area (phi>0): 3.8543895429e-01                                                   merging_circles |
+| interface length: 2.6833e+00  circularity: 8.2018e-01                            merging_circles |
+| exact area: 3.8535834334e-01  rel. error area: 2.0918e-04                        merging_circles |
+| exact length: 2.6906e+00  rel. error length: -2.6865e-03                         merging_circles |
+| gap: 0.0000e+00 (exact: 0.0000e+00)  neck: 1.1148e-01 (exact: 1.0897e-01)        merging_circles |
+| rel. L2 error signed distance: 3.1696e-02  L2 error |grad phi|-1: 1.7742e-02     merging_circles |
+| interface error L2: 2.7587e-04  max: 2.7575e-03  rel. error measure: -2.6865e-03 merging_circles |
+| t = 4.0000e-01: 52 cut cells, 190 neighbor cells                                 merging_circles |
+| area (phi>0): 3.7233406158e-01                                                   merging_circles |
+| interface length: 2.4988e+00  circularity: 8.6564e-01                            merging_circles |
+| exact area: 3.7226144310e-01  rel. error area: 1.9507e-04                        merging_circles |
+| exact length: 2.4981e+00  rel. error length: 2.9190e-04                          merging_circles |
+| gap: 0.0000e+00 (exact: 0.0000e+00)  neck: 1.5011e-01 (exact: 1.5000e-01)        merging_circles |
+| rel. L2 error signed distance: 1.5097e-02  L2 error |grad phi|-1: 1.3725e-02     merging_circles |
+| interface error L2: 2.4146e-04  max: 2.1023e-03  rel. error measure: 2.9190e-04  merging_circles |

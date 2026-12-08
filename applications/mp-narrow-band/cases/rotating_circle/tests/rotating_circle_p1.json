@@ -1,0 +1,32 @@
+{
+  "$schema": "../../../parameters.schema.json",
+  "base": {
+    "case name": "rotating_circle",
+    "dimension": 2,
+    "global refinements": 5,
+    "do print parameters": false,
+    "fe": {
+      "degree": 1,
+      "type": "FE_DGQ"
+    },
+    "verbosity level": 0
+  },
+  "case specific": {
+    "center point": "0., 0.5",
+    "radius": 0.25,
+    "rotation center": "0., 0.",
+    "angular velocity": 6.283185307179586
+  },
+  "time stepping": {
+    "start time": 0.0,
+    "end time": 0.1,
+    "time step size": 0.002
+  },
+  "output": {
+    "do user defined postprocessing": true,
+    "write frequency": 25,
+    "paraview": {
+      "enable": false
+    }
+  }
+}

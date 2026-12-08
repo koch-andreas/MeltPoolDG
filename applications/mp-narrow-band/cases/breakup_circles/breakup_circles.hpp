@@ -140,8 +140,8 @@ namespace MeltPoolDG::Simulation::BreakupCircles
     double
     get_interface_measure() const
     {
-      const double r      = radius;
-      const double s      = std::min(get_squeeze(), r);
+      const double r = radius;
+      const double s = std::min(get_squeeze(), r);
       if constexpr (dim == 3)
         {
           // twice the surface of revolution: 2 pi (h_0 - s) sqrt(1 + h_0'^2) = 2 pi r (1 - s / h_0)
@@ -221,8 +221,8 @@ namespace MeltPoolDG::Simulation::BreakupCircles
    * @brief Velocity of the two halves of the domain towards the axis $y = m_y$:
    * $\boldsymbol{u} = -U \operatorname{sign}(y - m_y) \boldsymbol{e}_y$ with
    * $\operatorname{sign}(0) = 1$, i.e., each half moves rigidly. In 3D, the velocity points
-   * radially towards the axis $\{y = m_y, z = m_z\}$ with the speed $U$ ($-U \boldsymbol{e}_y$ on the
-   * axis, as $\operatorname{sign}(0) = 1$ in 2D).
+   * radially towards the axis $\{y = m_y, z = m_z\}$ with the speed $U$ ($-U \boldsymbol{e}_y$ on
+   * the axis, as $\operatorname{sign}(0) = 1$ in 2D).
    */
   template <int dim>
   class SqueezingVelocity : public dealii::Function<dim>
@@ -326,10 +326,10 @@ namespace MeltPoolDG::Simulation::BreakupCircles
                                      "U t_end < r."));
 
       this->attach_initial_condition(create_exact_solution(), "level_set");
-      this->attach_field_function(
-        std::make_shared<SqueezingVelocity<dim>>(to_point(center_point), velocity),
-        "prescribed_velocity",
-        "level_set");
+      this->attach_field_function(std::make_shared<SqueezingVelocity<dim>>(to_point(center_point),
+                                                                           velocity),
+                                  "prescribed_velocity",
+                                  "level_set");
     }
 
     bool
@@ -369,13 +369,10 @@ namespace MeltPoolDG::Simulation::BreakupCircles
       const auto exact_solution = create_exact_solution();
       exact_solution->set_time(generic_data_out.get_time());
 
-      LevelSet::print_narrow_band_statistics<dim, number>(
-        generic_data_out,
-        "level_set_band",
-        this->mpi_communicator,
-        "breakup_circles",
-        this->parameters.narrow_band.type == LevelSet::NarrowBandType::semi_lagrangian and
-          this->parameters.narrow_band.level_set_layers > 0);
+      LevelSet::print_narrow_band_statistics<dim, number>(generic_data_out,
+                                                          "level_set_band",
+                                                          this->mpi_communicator,
+                                                          "breakup_circles");
 
       std::vector<std::pair<std::string, std::string>> fields{{"level_set", "breakup_circles"}};
       if (this->parameters.narrow_band.continuous_level_set.enable)
@@ -387,14 +384,12 @@ namespace MeltPoolDG::Simulation::BreakupCircles
             generic_data_out, field, this->mpi_communicator, label, 10 /*area precision*/);
           print_measure_errors(area, length, *exact_solution, label);
           print_gap_and_neck(generic_data_out, field, *exact_solution, label);
-          LevelSet::print_narrow_band_errors<dim, number>(
-            generic_data_out,
-            field,
-            *exact_solution,
-            exact_solution->get_interface_measure(),
-            this->mpi_communicator,
-            label,
-            this->parameters.narrow_band.level_set_layers > 0);
+          LevelSet::print_narrow_band_errors<dim, number>(generic_data_out,
+                                                          field,
+                                                          *exact_solution,
+                                                          exact_solution->get_interface_measure(),
+                                                          this->mpi_communicator,
+                                                          label);
         }
     }
 

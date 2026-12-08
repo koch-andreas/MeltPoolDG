@@ -716,113 +716,6 @@ namespace MeltPoolDG::LevelSet
   }
 
   template <int dim, typename number>
-  void
-  NarrowBandInterfacePoints<dim, number>::pack_gap_points(
-    const dealii::DoFHandler<dim> &dof_handler,
-    const VectorType              &level_set,
-    const unsigned int             n_points_1d,
-    std::vector<double>           &data,
-    const std::vector<bool>       *excluded_cells,
-    unsigned int                  *n_excluded_points,
-    const bool                     trusted,
-    const std::vector<double>     *additional_points) const
-  {
-    // Note: the quadrature generator keeps a pointer to the quadrature collection.
-    const dealii::hp::QCollection<1> q_collection{dealii::QGauss<1>(n_points_1d)};
-    dealii::NonMatching::DiscreteQuadratureGenerator<dim> quadrature_generator(q_collection,
-                                                                               dof_handler,
-                                                                               level_set);
-
-    // points and additional points (e.g., interpolated points, which are not yet appended; their
-    // index is points.size(), i.e., they are only used for the gap test)
-    std::vector<std::pair<dealii::Point<dim>, unsigned int>> indexed_points;
-    indexed_points.reserve(points.size());
-    for (unsigned int k = 0; k < points.size(); ++k)
-      indexed_points.emplace_back(points[k], k);
-    if (additional_points != nullptr)
-      for (std::size_t k = 0; k < additional_points->size(); k += 2 * dim)
-        {
-          dealii::Point<dim> x;
-          for (unsigned int d = 0; d < dim; ++d)
-            x[d] = (*additional_points)[k + d];
-          indexed_points.emplace_back(x, points.size());
-        }
-    const auto point_tree = dealii::pack_rtree(indexed_points);
-
-    std::vector<std::pair<dealii::Point<dim>, unsigned int>> nearest, neighbors;
-    for (const auto &cell : dof_handler.active_cell_iterators())
-      {
-        if (not cell->is_locally_owned() or cell->get_fe().n_dofs_per_cell() == 0)
-          continue;
-
-        const unsigned int index        = cell->active_cell_index();
-        const double       h            = cell->minimum_vertex_distance();
-        const double       min_distance = h / n_points_1d;
-        bool               excluded     = excluded_cells != nullptr and (*excluded_cells)[index];
-
-        // trusted insertion: no points in cut cells without usable points
-        if (trusted and not excluded)
-          {
-            const bool has_usable_point =
-              index < points_of_cell.size() and std::any_of(points_of_cell[index].begin(),
-                                                            points_of_cell[index].end(),
-                                                            [&](const unsigned int k) {
-                                                              return k >= is_unresolved.size() or
-                                                                     not is_unresolved[k];
-                                                            });
-            excluded = not has_usable_point;
-          }
-
-        std::vector<double> cell_data;
-        pack_surface_points(
-          cell, quadrature_generator, cell_data, [&](const dealii::Point<dim> &x) {
-            nearest.clear();
-            point_tree.query(boost::geometry::index::nearest(x, 1), std::back_inserter(nearest));
-            return nearest.empty() or nearest[0].first.distance(x) > min_distance;
-          });
-
-        for (std::size_t k = 0; k < cell_data.size(); k += 2 * dim)
-          {
-            bool accept = not excluded;
-
-            // trusted insertion: no point, which would be unresolved itself
-            if (accept and trusted)
-              {
-                dealii::Point<dim>     x;
-                dealii::Tensor<1, dim> n;
-                for (unsigned int d = 0; d < dim; ++d)
-                  {
-                    x[d] = cell_data[k + d];
-                    n[d] = cell_data[k + dim + d];
-                  }
-                const double       distance = unresolved_distance * h;
-                dealii::Point<dim> lower = x, upper = x;
-                for (unsigned int d = 0; d < dim; ++d)
-                  {
-                    lower[d] -= distance;
-                    upper[d] += distance;
-                  }
-                neighbors.clear();
-                point_tree.query(boost::geometry::index::intersects(
-                                   dealii::BoundingBox<dim>(std::make_pair(lower, upper))),
-                                 std::back_inserter(neighbors));
-                for (const auto &[point, j] : neighbors)
-                  if (j < normals.size() and point.distance(x) < distance and normals[j] * n < 0.)
-                    {
-                      accept = false;
-                      break;
-                    }
-              }
-
-            if (accept)
-              data.insert(data.end(), cell_data.begin() + k, cell_data.begin() + k + 2 * dim);
-            else if (n_excluded_points != nullptr)
-              ++(*n_excluded_points);
-          }
-      }
-  }
-
-  template <int dim, typename number>
   unsigned int
   NarrowBandInterfacePoints<dim, number>::pack_interpolated_gap_points(
     const dealii::DoFHandler<dim> &dof_handler,
@@ -1081,68 +974,6 @@ namespace MeltPoolDG::LevelSet
           data.push_back(candidate_normals[k][d]);
       }
     return n_rejected;
-  }
-
-  template <int dim, typename number>
-  std::vector<bool>
-  NarrowBandInterfacePoints<dim, number>::find_cells_near_unresolved_points(
-    const dealii::DoFHandler<dim> &dof_handler,
-    const double                   buffer) const
-  {
-    std::vector<bool> result(dof_handler.get_triangulation().n_active_cells(), false);
-
-    std::vector<std::pair<dealii::Point<dim>, unsigned int>> indexed_points;
-    indexed_points.reserve(points.size());
-    for (unsigned int k = 0; k < points.size(); ++k)
-      indexed_points.emplace_back(points[k], k);
-    const auto point_tree = dealii::pack_rtree(indexed_points);
-
-    // unresolved points, evaluated on demand with the cell size of the querying cell (-1: unknown)
-    std::vector<signed char>                                 unresolved(points.size(), -1);
-    std::vector<std::pair<dealii::Point<dim>, unsigned int>> candidates, neighbors;
-    const auto is_unresolved_point = [&](const unsigned int k, const double h) {
-      if (unresolved[k] < 0)
-        {
-          const double       distance = unresolved_distance * h;
-          dealii::Point<dim> lower = points[k], upper = points[k];
-          for (unsigned int d = 0; d < dim; ++d)
-            {
-              lower[d] -= distance;
-              upper[d] += distance;
-            }
-          neighbors.clear();
-          point_tree.query(boost::geometry::index::intersects(
-                             dealii::BoundingBox<dim>(std::make_pair(lower, upper))),
-                           std::back_inserter(neighbors));
-          unresolved[k] = 0;
-          for (const auto &[point, j] : neighbors)
-            if (point.distance(points[k]) < distance and normals[j] * normals[k] < 0.)
-              {
-                unresolved[k] = 1;
-                break;
-              }
-        }
-      return unresolved[k] == 1;
-    };
-
-    for (const auto &cell : dof_handler.active_cell_iterators())
-      {
-        if (not cell->is_locally_owned() or cell->get_fe().n_dofs_per_cell() == 0)
-          continue;
-
-        const double h   = cell->minimum_vertex_distance();
-        auto         box = cell->bounding_box();
-        box.extend(buffer * h);
-        candidates.clear();
-        point_tree.query(boost::geometry::index::intersects(box), std::back_inserter(candidates));
-        for (const auto &[point, k] : candidates)
-          if (is_unresolved_point(k, h))
-            {
-              result[cell->active_cell_index()] = true;
-              break;
-            }
-      }
-    return result;
   }
 
   template <int dim, typename number>
@@ -1785,11 +1616,8 @@ namespace MeltPoolDG::LevelSet
     const VectorType              &level_set,
     const dealii::DoFHandler<dim> &dof_handler_band,
     const unsigned int             n_points_1d,
-    const std::vector<bool>       *excluded_cells,
-    const double                   unresolved_buffer,
     const double                   interpolation_distance,
-    const double                   interpolation_max_angle,
-    const bool                     level_set_insertion)
+    const double                   interpolation_max_angle)
   {
     Assert(located, dealii::ExcMessage("The points are not assigned to the cells."));
     AssertThrow(interpolation_distance < ghost_distance,
@@ -1799,33 +1627,15 @@ namespace MeltPoolDG::LevelSet
     const auto &triangulation = dof_handler_cut.get_triangulation();
     mpi_comm                  = dof_handler_cut.get_mpi_communicator();
 
-    // excluded cells: given cells and cells near unresolved points
-    std::vector<bool> excluded(triangulation.n_active_cells(), false);
-    const bool        use_exclusion = excluded_cells != nullptr or unresolved_buffer >= 0.;
-    if (excluded_cells != nullptr)
-      {
-        AssertDimension(excluded_cells->size(), excluded.size());
-        excluded = *excluded_cells;
-      }
-    if (unresolved_buffer >= 0.)
-      {
-        const auto near_unresolved =
-          find_cells_near_unresolved_points(dof_handler_cut, unresolved_buffer);
-        for (unsigned int i = 0; i < excluded.size(); ++i)
-          excluded[i] = excluded[i] or near_unresolved[i];
-      }
-    unsigned int n_excluded_points = 0;
-
-    // new points at the quadrature points of the zero level set of the locally owned cells with
-    // DoFs, which are farther than h / n_points_1d from all points (owned and ghost points)
+    // new points in the gaps between neighboring points (interpolation, supported by the level
+    // set of the locally owned cells with DoFs)
     std::vector<double> new_points_local;
     {
       const bool update_ghosts = not level_set.has_ghost_elements();
       if (update_ghosts)
         level_set.update_ghost_values();
 
-      // gap filling by interpolation between neighboring points (first), then from the zero level
-      // set (remaining gaps)
+      // gap filling by interpolation between neighboring points
       std::vector<double> interpolated_points;
       unsigned int        n_rejected_interpolated = 0;
       if (interpolation_distance > 0.)
@@ -1840,16 +1650,6 @@ namespace MeltPoolDG::LevelSet
       last_statistics.n_rejected_interpolated_points =
         dealii::Utilities::MPI::sum(n_rejected_interpolated, mpi_comm);
 
-
-      if (level_set_insertion)
-        pack_gap_points(dof_handler_cut,
-                        level_set,
-                        n_points_1d,
-                        new_points_local,
-                        use_exclusion ? &excluded : nullptr,
-                        &n_excluded_points,
-                        /*trusted=*/unresolved_buffer >= 0.,
-                        &interpolated_points);
       new_points_local.insert(new_points_local.begin(),
                               interpolated_points.begin(),
                               interpolated_points.end());
@@ -1862,8 +1662,6 @@ namespace MeltPoolDG::LevelSet
     clear_ghosts();
     ++generation;
     last_statistics.n_inserted_points += append_points(new_points_local);
-    last_statistics.n_untrusted_gap_points =
-      dealii::Utilities::MPI::sum(n_excluded_points, mpi_comm);
 
     // assignment of the owned points to the cells of the band, ghost points, unresolved points and
     // statistics of the cells (cut cells: cells with DoFs of dof_handler_cut)
@@ -2002,8 +1800,6 @@ namespace MeltPoolDG::LevelSet
     str << "), " << statistics.n_points_in_non_cut_cells << " in cells, which are not cut, "
         << statistics.n_cut_cells_without_points << " cut cells without points, "
         << statistics.n_unresolved_points << " unresolved points";
-    if (statistics.n_untrusted_gap_points > 0)
-      str << ", " << statistics.n_untrusted_gap_points << " gap points not inserted (untrusted)";
     if (statistics.n_interpolated_points + statistics.n_rejected_interpolated_points > 0)
       str << ", " << statistics.n_interpolated_points << " interpolated ("
           << statistics.n_rejected_interpolated_points << " rejected)";

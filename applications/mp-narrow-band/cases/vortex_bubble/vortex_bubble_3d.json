@@ -31,54 +31,16 @@
     }
   },
   "narrow band": {
-    "type": "semi_lagrangian",
-    "reinitialization frequency": 1,
-    "level set space": "continuous",
-    "reinitialization faces": "interface_faces",
     "level set update cfl": 0.5,
-    "level set update characteristics": "map",
     "advected points": {
       "gap interpolation distance": 3,
-      "gap interpolation max angle": 75,
-      "trusted insertion": true
+      "gap interpolation max angle": 75
     },
     "continuous level set": {
-      "enable": true,
-      "linear solver": {
-        "solver type": "CG",
-        "preconditioner type": "Diagonal",
-        "max iterations": 2000,
-        "rel tolerance": 1e-12,
-        "abs tolerance": 1e-20,
-        "do matrix free": true
-      }
-    },
-    "continuous reinitialization": {
-      "method": "geometric"
+      "enable": true
     }
   },
   "curvature": {
     "enable": true
-  },
-  "reinitialization": {
-    "type": "elliptic",
-    "linear solver": {
-      "solver type": "CG",
-      "preconditioner type": "Diagonal",
-      "max iterations": 1000,
-      "rel tolerance": 1e-08,
-      "abs tolerance": 1e-20,
-      "do matrix free": true
-    },
-    "elliptic": {
-      "intersected cells only": true,
-      "penalty parameter": 10000.0,
-      "nlsolve": {
-        "max nonlinear iterations": 50,
-        "residual tolerance": 1e-05,
-        "field correction tolerance": 1e-05,
-        "verbosity level": 0
-      }
-    }
   }
 }

@@ -188,10 +188,6 @@ namespace MeltPoolDG::LevelSet
       /// unresolved distance, which are not used in the surface quadrature.
       unsigned int n_unresolved_points = 0;
 
-      /// Number of gap points, which are not inserted, since their cell is excluded (see
-      /// insert_points()).
-      unsigned int n_untrusted_gap_points = 0;
-
       /// Gap filling by interpolation: number of interpolated points and number of interpolated
       /// points rejected by the support check.
       unsigned int n_interpolated_points          = 0;
@@ -266,46 +262,30 @@ namespace MeltPoolDG::LevelSet
            const std::vector<bool>       &is_cut_cell);
 
     /**
-     * @brief Seed new points in the gaps of the point set after locate(): the quadrature points of
-     * the zero level set of @p level_set on the locally owned cells with DoFs of
-     * @p dof_handler_cut (e.g., the reinitialized level set of the cut cells), whose distance to
-     * all points exceeds $h / n$, are added. Then, all points are assigned to the cells of
-     * @p dof_handler_band again, the unresolved points are updated, and the statistics of the time
-     * step are printed. Thus, the gaps are filled from the corrected interface instead of the
-     * zero level set of the advected level set.
+     * @brief Fill the gaps of the point set after locate() and the update of the level set: the
+     * gaps between two neighboring points closer than @p interpolation_distance times the cell
+     * size are filled by the cubic Hermite interpolation between the points (see
+     * pack_interpolated_gap_points()); an interpolated point is only inserted, if it is supported
+     * by @p level_set. Then, all points are assigned to the cells of @p dof_handler_band again,
+     * the unresolved points are updated, and the statistics of the time step are printed. The
+     * remaining parts of the interface without points are represented by the zero level set.
      *
-     * @param dof_handler_cut DoFHandler of the level set (FE_DGQ on the cut cells).
-     * @param level_set Level set on the cut cells.
+     * @param dof_handler_cut DoFHandler of the level set (FE_DGQ on the stored cells).
+     * @param level_set Level set on the stored cells.
      * @param dof_handler_band Band DoFHandler (all cells with DoFs).
-     * @param n_points_1d Number of Gauss points per direction of the surface quadrature of new
-     * points.
-     * @param excluded_cells Cells, in which no points are inserted (indexed by the active cell
-     * index; nullptr: none), e.g., cells with an untrustworthy level set.
-     * @param unresolved_buffer If not negative (trusted insertion), no points are inserted in the
-     * cells closer than this value times the cell size to an unresolved point (the cells of the
-     * subcell distance, see for_each_unresolved_cell()), whose level set represents an unresolved
-     * interface. In addition, no points are inserted in the cut cells without usable points (the
-     * zero level set there is not supported by points), and no point is inserted, which would be
-     * unresolved itself (a point of opposite orientation closer than the unresolved distance).
+     * @param n_points_1d Number of Gauss points per direction of the surface quadrature.
      * @param interpolation_distance If positive, the gaps between two neighboring points closer
-     * than this value times the cell size (see pack_interpolated_gap_points()) are filled first
-     * by the interpolation between the points instead of the zero level set; the remaining gaps
-     * (e.g., at the ends of chains of points) are filled from the zero level set.
+     * than this value times the cell size are filled by the interpolation between the points.
      * @param interpolation_max_angle Maximum angle (in degrees) between the normal vectors of the
      * two neighboring points of an interpolated gap (see pack_interpolated_gap_points()).
-     * @param level_set_insertion If false, no points are inserted from the zero level set (the
-     * gaps are only filled by the interpolation).
      */
     Statistics
     insert_points(const dealii::DoFHandler<dim> &dof_handler_cut,
                   const VectorType              &level_set,
                   const dealii::DoFHandler<dim> &dof_handler_band,
                   const unsigned int             n_points_1d,
-                  const std::vector<bool>       *excluded_cells          = nullptr,
-                  const double                   unresolved_buffer       = -1.,
                   const double                   interpolation_distance  = 0.,
-                  const double                   interpolation_max_angle = 60.,
-                  const bool                     level_set_insertion     = true);
+                  const double                   interpolation_max_angle = 60.);
 
     /**
      * @brief Return true, if the points have been assigned to the cells since the last seeding or
@@ -323,9 +303,9 @@ namespace MeltPoolDG::LevelSet
     void
     serialize(Archive &ar, const unsigned int /*version*/)
     {
-      ar & length_scale;
-      ar & points_per_direction;
-      ar & generation;
+      ar &length_scale;
+      ar &points_per_direction;
+      ar &generation;
     }
 
     /**
@@ -541,22 +521,6 @@ namespace MeltPoolDG::LevelSet
                        std::vector<bool>                     &found) const;
 
     /**
-     * @brief Append the quadrature points of the zero level set of @p level_set on the locally
-     * owned cells with DoFs of @p dof_handler, whose distance to all points exceeds
-     * h / @p n_points_1d, to @p data (see pack_surface_points()). The ghost values of
-     * @p level_set must be up to date.
-     */
-    void
-    pack_gap_points(const dealii::DoFHandler<dim> &dof_handler,
-                    const VectorType              &level_set,
-                    const unsigned int             n_points_1d,
-                    std::vector<double>           &data,
-                    const std::vector<bool>       *excluded_cells    = nullptr,
-                    unsigned int                  *n_excluded_points = nullptr,
-                    const bool                     trusted           = false,
-                    const std::vector<double>     *additional_points = nullptr) const;
-
-    /**
      * @brief Gap filling by interpolation between neighboring points (2D and 3D). The tangent
      * plane of a point $k$ is divided into angular sectors (2D: the directions
      * $\pm\boldsymbol{\tau}_k$ with $\boldsymbol{\tau}_k = (-n_{k,y}, n_{k,x})$; 3D: 8 sectors),
@@ -596,15 +560,6 @@ namespace MeltPoolDG::LevelSet
                                  const double                   search_distance,
                                  std::vector<double>           &data,
                                  const double                   max_angle = 60.) const;
-
-    /**
-     * @brief Flags of the locally owned cells with DoFs of @p dof_handler, which are closer than
-     * @p buffer times the cell size to an unresolved point (owned or ghost point; the same
-     * criterion as for_each_unresolved_cell()), indexed by the active cell index.
-     */
-    std::vector<bool>
-    find_cells_near_unresolved_points(const dealii::DoFHandler<dim> &dof_handler,
-                                      const double                   buffer) const;
 
     /**
      * @brief Cell of the band containing a point.

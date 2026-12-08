@@ -185,13 +185,10 @@ namespace MeltPoolDG::Simulation::NarrowBandVortexBubble
     void
     do_postprocessing(const GenericDataOut<dim, number> &generic_data_out) const final
     {
-      LevelSet::print_narrow_band_statistics<dim, number>(
-        generic_data_out,
-        "level_set_band",
-        this->mpi_communicator,
-        "vortex_bubble",
-        this->parameters.narrow_band.type == LevelSet::NarrowBandType::semi_lagrangian and
-          this->parameters.narrow_band.level_set_layers > 0);
+      LevelSet::print_narrow_band_statistics<dim, number>(generic_data_out,
+                                                          "level_set_band",
+                                                          this->mpi_communicator,
+                                                          "vortex_bubble");
       // area with ten digits after the decimal point (exact area of the default bubble:
       // pi R^2 = 0.0706858347; in 3D, the exact volume is 4/3 pi R^3 = 0.0141371669)
       const unsigned int area_precision = 10;
@@ -212,28 +209,24 @@ namespace MeltPoolDG::Simulation::NarrowBandVortexBubble
           const number      exact_interface_measure = dim == 2 ?
                                                         2. * dealii::numbers::PI * radius :
                                                         4. * dealii::numbers::PI * radius * radius;
-          LevelSet::print_narrow_band_errors<dim, number>(
-            generic_data_out,
-            "level_set",
-            exact_solution,
-            exact_interface_measure,
-            this->mpi_communicator,
-            "vortex_bubble",
-            this->parameters.narrow_band.level_set_layers > 0);
+          LevelSet::print_narrow_band_errors<dim, number>(generic_data_out,
+                                                          "level_set",
+                                                          exact_solution,
+                                                          exact_interface_measure,
+                                                          this->mpi_communicator,
+                                                          "vortex_bubble");
 
           // continuous level set: interface errors and, with 'curvature/enable', the errors of
           // the curvature (dim - 1) / R (positive inside) and of the inner normal vector of the
           // circle (sphere)
           if (this->parameters.narrow_band.continuous_level_set.enable)
             {
-              LevelSet::print_narrow_band_errors<dim, number>(
-                generic_data_out,
-                "level_set_cg",
-                exact_solution,
-                exact_interface_measure,
-                this->mpi_communicator,
-                "level_set_cg",
-                this->parameters.narrow_band.level_set_layers > 0);
+              LevelSet::print_narrow_band_errors<dim, number>(generic_data_out,
+                                                              "level_set_cg",
+                                                              exact_solution,
+                                                              exact_interface_measure,
+                                                              this->mpi_communicator,
+                                                              "level_set_cg");
 
               if (this->parameters.curvature.enable)
                 {

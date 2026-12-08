@@ -19,9 +19,7 @@
 
 #include <deal.II/non_matching/immersed_surface_quadrature.h>
 
-#include <meltpooldg/level_set/narrow_band_data.hpp>
 #include <meltpooldg/level_set/narrow_band_interface_points.hpp>
-#include <meltpooldg/level_set/reinitialization_data.hpp>
 
 #include <functional>
 #include <vector>
@@ -29,37 +27,16 @@
 namespace MeltPoolDG::LevelSet
 {
   /**
-   * @brief Continuous (CG) variant of the reinitialization of the semi-Lagrangian narrow band.
+   * @brief Geometric redistancing of the semi-Lagrangian narrow band in the continuous level set
+   * space (see redistance_geometric()) and closed-interface correction.
    *
-   * The level set on the cut cells is represented by an FE_Q element of degree $p$ (continuous
-   * across the faces between cut cells, unconstrained at the faces to all other cells). The
+   * The level set on the stored cells is represented by an FE_Q element of degree $p$ (continuous
+   * across the faces between stored cells, unconstrained at the faces to all other cells). The
    * discontinuous storage of the narrow band (cut DoFHandler with FE_DGQ) is kept: the
    * semi-Lagrangian step evaluates a single-valued function at the nodes, i.e., it maps a
-   * continuous level set to a continuous level set, and the reinitialization and the subcell
-   * distance are computed in the FE_Q space and interpolated back into the FE_DGQ space (exact,
-   * since the polynomial spaces of the cells coincide).
-   *
-   * Reinitialization: fixed-point iteration of Basting & Kuzmin (2013) as in the DG
-   * reinitialization on the cut cells, without face terms,
-   *
-   * $(\nabla \phi^{k+1}, \nabla v) + \gamma (\phi^{k+1}, v)_\Gamma = (g(|\nabla \phi^k|) \nabla
-   * \phi^k, \nabla v)$, $g(s) = 1/s$ for $s > 1$, $g(s) = 2 - s$ otherwise,
-   *
-   * where $\Gamma$ is given by the surface quadrature function (advected points) or, in cells
-   * without points, by the zero level set of the level set before the reinitialization. The
-   * matrix is assembled once per reinitialization and factorized by a direct solver (on several
-   * processes: conjugate gradient method with an algebraic multigrid preconditioner, which is set
-   * up once per reinitialization, and a warm start from the current iterate). If the fixed-point
-   * iteration does not converge within the maximum number of iterations, the level set before
-   * the reinitialization is kept (e.g., in rare cases at the tip of a thin filament, where the
-   * distance has no representation in the polynomials of a cell).
-   *
-   * Subcell distance: L2-projection of the signed distance to the points (evaluated at the subcell
-   * quadrature points, see NarrowBandInterfacePoints::for_each_unresolved_cell()) onto the FE_Q
-   * space on the union of the unresolved cells, with natural boundary conditions at the boundary
-   * of this region. Since the projected cells share their boundary nodes with the adjacent cut
-   * cells, the projection is a coupled problem on the region (instead of the cell-wise projection
-   * of the DG level set).
+   * continuous level set to a continuous level set, and the redistancing is computed in the FE_Q
+   * space and interpolated back into the FE_DGQ space (exact, since the polynomial spaces of the
+   * cells coincide).
    *
    * Closed interface (close_interface()): the zero level set of the cut cells is closed, if the
    * level set does not vanish on the faces between the cut cells and the cells, which are not cut
@@ -83,29 +60,6 @@ namespace MeltPoolDG::LevelSet
     using SurfaceQuadratureFunction =
       std::function<dealii::NonMatching::ImmersedSurfaceQuadrature<dim>(
         const typename dealii::Triangulation<dim>::cell_iterator &)>;
-
-    /**
-     * @brief Statistics of the last reinitialization.
-     */
-    struct Statistics
-    {
-      /// Number of DoFs of the continuous level set.
-      dealii::types::global_dof_index n_dofs = 0;
-
-      /// Number of fixed-point iterations.
-      unsigned int n_iterations = 0;
-
-      /// Whether the fixed-point iteration converged (otherwise, the level set before the
-      /// reinitialization is kept).
-      bool converged = true;
-
-      /// Maximum change of the nodal values in the last iteration relative to the minimum cell
-      /// size of the cut cells.
-      double max_update = 0.;
-
-      /// Number of prescribed (projected) DoFs.
-      dealii::types::global_dof_index n_prescribed_dofs = 0;
-    };
 
     /**
      * @brief Statistics of the closed-interface correction (summed over all processes).
@@ -136,8 +90,6 @@ namespace MeltPoolDG::LevelSet
      *
      * @param mapping Mapping.
      * @param triangulation Triangulation.
-     * @param reinit_data Parameters of the reinitialization (interface penalty parameter and
-     * fixed-point solver).
      * @param fe_degree Polynomial degree.
      * @param fe_collection_cut FE collection of the cut DoFHandler (FE_DGQ for the cut cells,
      * FE_Nothing otherwise).
@@ -145,7 +97,6 @@ namespace MeltPoolDG::LevelSet
      */
     NarrowBandContinuousReinitialization(const dealii::Mapping<dim>          &mapping,
                                          const dealii::Triangulation<dim>    &triangulation,
-                                         const ReinitializationData<number>  &reinit_data,
                                          const unsigned int                   fe_degree,
                                          const dealii::hp::FECollection<dim> &fe_collection_cut,
                                          const dealii::ConditionalOStream    &pcout);
@@ -175,38 +126,6 @@ namespace MeltPoolDG::LevelSet
     void
     interpolate_to_discontinuous(const dealii::DoFHandler<dim> &dof_handler_cut,
                                  VectorType                    &level_set_dg) const;
-
-    /**
-     * @brief Subcell distance: L2-projection of the signed distance to @p interface_points onto
-     * the continuous level set on the union of the unresolved cells (natural boundary conditions
-     * at the boundary of the region; all other DoFs keep their values). The DoFs of the projected
-     * cells are marked as prescribed for reinitialize().
-     *
-     * @param level_set_advected_dg Advected (discontinuous) level set for the sign check.
-     * @param buffer Distance relative to the cell size, within which the cells around unresolved
-     * points are projected.
-     * @param n_subdivisions Number of subdivisions per direction of the iterated Gauss quadrature
-     * of the projection and of the sign check.
-     */
-    typename NarrowBandInterfacePoints<dim, number>::ProjectionStatistics
-    project_subcell_distance(const NarrowBandInterfacePoints<dim, number> &interface_points,
-                             const dealii::DoFHandler<dim>                &dof_handler_cut,
-                             const VectorType                             &level_set_advected_dg,
-                             const double                                  buffer,
-                             const unsigned int                            n_subdivisions);
-
-    /**
-     * @brief Reinitialization of the continuous level set (fixed-point iteration). If
-     * @p keep_prescribed_dofs is true, the DoFs marked by project_subcell_distance() keep their
-     * values (Dirichlet values of the other DoFs). If the fixed-point iteration does not converge
-     * within the maximum number of nonlinear iterations, the level set before the
-     * reinitialization is kept.
-     *
-     * @return Statistics of the reinitialization.
-     */
-    Statistics
-    reinitialize(const SurfaceQuadratureFunction &surface_quadrature_function,
-                 const bool                       keep_prescribed_dofs);
 
     /**
      * @brief Statistics of the last geometric redistancing (summed over all processes).
@@ -253,8 +172,7 @@ namespace MeltPoolDG::LevelSet
     };
 
     /**
-     * @brief Geometric redistancing of the continuous level set (alternative to the elliptic
-     * reinitialization reinitialize() with project_subcell_distance()).
+     * @brief Geometric redistancing of the continuous level set.
      *
      * On entry, the continuous level set holds the evaluated level set $\tilde\phi_h$ (see
      * interpolate_from_discontinuous()). The redistanced level set is the solution of one linear
@@ -297,7 +215,8 @@ namespace MeltPoolDG::LevelSet
      * subcell distance.
      * @param penalty Dimensionless penalty parameter $\gamma$.
      * @param sign_margin Margin $c$ of the sign check relative to the cell size.
-     * @param buffer Buffer of the unresolved cells (see project_subcell_distance()).
+     * @param buffer Distance relative to the cell size, within which the cells around unresolved
+     * points are treated as unresolved cells.
      * @param n_subdivisions Subdivisions of the iterated quadrature of the subcell distance.
      */
     GeometricStatistics
@@ -340,22 +259,7 @@ namespace MeltPoolDG::LevelSet
     const VectorType &
     get_level_set() const;
 
-    /**
-     * @brief Flags of the locally owned cells blended by the last call of redistance_geometric()
-     * (indexed by the active cell index; empty before the first call).
-     */
-    const std::vector<bool> &
-    get_blended_cells() const;
-
   private:
-    /**
-     * @brief Right-hand side $(g(|\nabla \phi|) \nabla \phi, \nabla v)$ of the fixed-point
-     * iteration for the level set @p phi (with ghost values), with the inhomogeneities of the
-     * constraints.
-     */
-    void
-    assemble_rhs(const VectorType &phi, VectorType &rhs) const;
-
     /**
      * @brief Solve the linear system with the matrix system_matrix: direct solver on one
      * process, conjugate gradient method with an algebraic multigrid preconditioner otherwise.
@@ -363,16 +267,9 @@ namespace MeltPoolDG::LevelSet
     void
     solve_linear_system(VectorType &solution, const VectorType &rhs) const;
 
-    /**
-     * @brief Mark the DoFs of the given locally owned cells in @p mask (with ghost values).
-     */
-    void
-    mark_dofs(const std::vector<bool> &cells, VectorType &mask) const;
-
-    const dealii::Mapping<dim>         &mapping;
-    const ReinitializationData<number> &reinit_data;
-    const unsigned int                  fe_degree;
-    const dealii::ConditionalOStream    pcout;
+    const dealii::Mapping<dim>      &mapping;
+    const unsigned int               fe_degree;
+    const dealii::ConditionalOStream pcout;
 
     /// FE_Q element of the cut cells and FE collection (FE_Nothing for the other cells).
     const dealii::FE_Q<dim>             fe;
@@ -387,15 +284,8 @@ namespace MeltPoolDG::LevelSet
     /// Continuous level set (with ghost values).
     VectorType level_set;
 
-    /// Cells blended by the last geometric redistancing.
-    std::vector<bool> blended_cells;
-
-    /// DoFs with prescribed values (1) from the subcell distance (with ghost values).
-    VectorType prescribed_dofs;
-
-    /// Constraints, matrix and cell matrices of the current fixed-point iteration.
-    dealii::AffineConstraints<number>       constraints;
-    dealii::TrilinosWrappers::SparseMatrix  system_matrix;
-    std::vector<dealii::FullMatrix<double>> cell_matrices;
+    /// Constraints and matrix of the geometric redistancing.
+    dealii::AffineConstraints<number>      constraints;
+    dealii::TrilinosWrappers::SparseMatrix system_matrix;
   };
 } // namespace MeltPoolDG::LevelSet

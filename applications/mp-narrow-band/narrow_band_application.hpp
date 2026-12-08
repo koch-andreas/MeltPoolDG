@@ -90,19 +90,6 @@ namespace MeltPoolDG::LevelSet
     double
     elapsed_wall_time() const;
 
-    /**
-     * @brief Write the level set at a stage of the advection of the time step @p time_step_number
-     * (see NarrowBandStageOutputData).
-     */
-    void
-    output_stage(
-      const unsigned int                                                   time_step_number,
-      const unsigned int                                                   stage,
-      const number                                                         time,
-      const number                                                         time_step,
-      const typename NarrowBandLevelSetOperation<dim, number>::VectorType &level_set,
-      const typename NarrowBandLevelSetOperation<dim, number>::VectorType &level_set_band);
-
     std::unique_ptr<CaseType>                                 simulation_case;
     const NarrowBandCaseParameters<number>                   &param;
     std::shared_ptr<ScratchData<dim, dim, number>>            scratch_data;
@@ -114,8 +101,5 @@ namespace MeltPoolDG::LevelSet
 
     /// Wall-clock time at the creation of the application (maximum wall time of the restart).
     const std::chrono::steady_clock::time_point wall_time_start;
-
-    /// Times and filenames of the written stages of the advection (pvd record).
-    std::vector<std::pair<double, std::string>> stage_times_and_names;
   };
 } // namespace MeltPoolDG::LevelSet

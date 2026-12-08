@@ -1,0 +1,48 @@
+| t = 0.0000e+00: 52 cut cells, 180 neighbor cells                                 breakup_circles |
+| area (phi>0): 3.6069497125e-01                                                   breakup_circles |
+| interface length: 2.6403e+00  circularity: 8.0635e-01                            breakup_circles |
+| exact area: 3.6007554315e-01  rel. error area: 1.7203e-03                        breakup_circles |
+| exact length: 2.7378e+00  rel. error length: -3.5623e-02                         breakup_circles |
+| gap: 0.0000e+00 (exact: 0.0000e+00)  neck: 1.0061e-01 (exact: 6.8557e-02)        breakup_circles |
+| rel. L2 error signed distance: 4.8257e-02  L2 error |grad phi|-1: 9.8026e-02     breakup_circles |
+| interface error L2: 9.6826e-04  max: 7.6418e-03  rel. error measure: -3.5623e-02 breakup_circles |
+| t = 1.0000e-01: 52 cut cells, 176 neighbor cells                                 breakup_circles |
+| area (phi>0): 3.1365308761e-01                                                   breakup_circles |
+| interface length: 2.5451e+00  circularity: 7.8007e-01                            breakup_circles |
+| exact area: 3.1311901684e-01  rel. error area: 1.7056e-03                        breakup_circles |
+| exact length: 2.6376e+00  rel. error length: -3.5104e-02                         breakup_circles |
+| gap: 0.0000e+00 (exact: 0.0000e+00)  neck: 7.6641e-02 (exact: 4.3557e-02)        breakup_circles |
+| rel. L2 error signed distance: 4.7344e-02  L2 error |grad phi|-1: 8.4033e-02     breakup_circles |
+| interface error L2: 1.5133e-03  max: 1.1330e-02  rel. error measure: -3.5104e-02 breakup_circles |
+| t = 2.0000e-01: 56 cut cells, 164 neighbor cells                                 breakup_circles |
+| area (phi>0): 2.6684187789e-01                                                   breakup_circles |
+| interface length: 2.4566e+00  circularity: 7.4541e-01                            breakup_circles |
+| exact area: 2.6642506173e-01  rel. error area: 1.5645e-03                        breakup_circles |
+| exact length: 2.5364e+00  rel. error length: -3.1434e-02                         breakup_circles |
+| gap: 0.0000e+00 (exact: 0.0000e+00)  neck: 4.9914e-02 (exact: 1.8557e-02)        breakup_circles |
+| rel. L2 error signed distance: 8.7745e-02  L2 error |grad phi|-1: 8.7197e-02     breakup_circles |
+| interface error L2: 1.3482e-03  max: 7.9574e-03  rel. error measure: -3.1434e-02 breakup_circles |
+| t = 3.0000e-01: 48 cut cells, 144 neighbor cells                                 breakup_circles |
+| area (phi>0): 2.2067536209e-01                                                   breakup_circles |
+| interface length: 2.3504e+00  circularity: 7.0850e-01                            breakup_circles |
+| exact area: 2.2029081362e-01  rel. error area: 1.7456e-03                        breakup_circles |
+| exact length: 2.4057e+00  rel. error length: -2.2990e-02                         breakup_circles |
+| gap: 0.0000e+00 (exact: 4.0395e-03)  neck: 2.5350e-02 (exact: 0.0000e+00)        breakup_circles |
+| rel. L2 error signed distance: 5.9402e-02  L2 error |grad phi|-1: 8.6859e-02     breakup_circles |
+| interface error L2: 1.5557e-03  max: 9.9588e-03  rel. error measure: -2.2990e-02 breakup_circles |
+| t = 4.0000e-01: 0 cut cells, 186 neighbor cells                                  breakup_circles |
+| area (phi>0): 1.7573130461e-01                                                   breakup_circles |
+| interface length: 2.2524e+00  circularity: 6.5975e-01                            breakup_circles |
+| exact area: 1.7562151740e-01  rel. error area: 6.2514e-04                        breakup_circles |
+| exact length: 2.1908e+00  rel. error length: 2.8140e-02                          breakup_circles |
+| gap: 0.0000e+00 (exact: 2.3652e-02)  neck: 2.7107e-03 (exact: 0.0000e+00)        breakup_circles |
+| rel. L2 error signed distance: 5.7644e-02  L2 error |grad phi|-1: 8.6963e-02     breakup_circles |
+| interface error L2: 1.8311e-03  max: 1.1024e-02  rel. error measure: 2.8140e-02  breakup_circles |
+| t = 5.0000e-01: 0 cut cells, 154 neighbor cells                                  breakup_circles |
+| area (phi>0): 1.3346288569e-01                                                   breakup_circles |
+| interface length: 1.9956e+00  circularity: 6.4896e-01                            breakup_circles |
+| exact area: 1.3325316099e-01  rel. error area: 1.5739e-03                        breakup_circles |
+| exact length: 1.9641e+00  rel. error length: 1.6024e-02                          breakup_circles |
+| gap: 5.3461e-02 (exact: 5.0244e-02)  neck: 0.0000e+00 (exact: 0.0000e+00)        breakup_circles |
+| rel. L2 error signed distance: 1.5426e-01  L2 error |grad phi|-1: 9.5381e-02     breakup_circles |
+| interface error L2: 1.9643e-03  max: 1.7655e-02  rel. error measure: 1.6024e-02  breakup_circles |

@@ -31,42 +31,9 @@
     }
   },
   "narrow band": {
-    "extension": {
-      "ghost penalty parameters": "100., 1.",
-      "ghost penalty faces": "all_band_faces",
-      "linear solver": {
-        "solver type": "CG",
-        "preconditioner type": "ILU",
-        "rel tolerance": 1e-12,
-        "do matrix free": false
-      }
-    },
-    "advection": {
-      "time integration": {
-        "type": "SSP_RK_stage_3_order_3"
-      }
-    },
-    "reinitialization frequency": 10
-  },
-  "reinitialization": {
-    "type": "elliptic",
-    "linear solver": {
-      "solver type": "CG",
-      "preconditioner type": "ILU",
-      "max iterations": 1000,
-      "rel tolerance": 1e-08,
-      "abs tolerance": 1e-20,
-      "do matrix free": true
-    },
-    "elliptic": {
-      "intersected cells only": true,
-      "penalty parameter": 10000.0,
-      "nlsolve": {
-        "max nonlinear iterations": 50,
-        "residual tolerance": 1e-05,
-        "field correction tolerance": 1e-05,
-        "verbosity level": 0
-      }
+    "level set update cfl": 0.5,
+    "continuous level set": {
+      "enable": true
     }
   }
 }

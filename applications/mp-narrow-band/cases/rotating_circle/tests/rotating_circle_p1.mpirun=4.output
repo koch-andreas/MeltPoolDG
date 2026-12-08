@@ -1,0 +1,9 @@
+| t = 0.0000e+00: 28 cut cells, 112 neighbor cells                                 rotating_circle |
+| rel. L2 error signed distance: 5.1756e-02  L2 error |grad phi|-1: 2.8171e-02     rotating_circle |
+| interface error L2: 1.4013e-03  max: 1.8357e-03  rel. error measure: -3.7557e-03 rotating_circle |
+| t = 5.0000e-02: 0 cut cells, 156 neighbor cells                                  rotating_circle |
+| rel. L2 error signed distance: 5.2923e-02  L2 error |grad phi|-1: 4.2584e-02     rotating_circle |
+| interface error L2: 1.3929e-03  max: 2.2959e-03  rel. error measure: -3.9649e-03 rotating_circle |
+| t = 1.0000e-01: 0 cut cells, 155 neighbor cells                                  rotating_circle |
+| rel. L2 error signed distance: 5.4780e-02  L2 error |grad phi|-1: 4.0922e-02     rotating_circle |
+| interface error L2: 1.4396e-03  max: 2.0785e-03  rel. error measure: -4.1399e-03 rotating_circle |
