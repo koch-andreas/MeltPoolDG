@@ -14,6 +14,7 @@
 #include "meltpooldg/level_set/reinitialization_data.hpp"
 #include <meltpooldg/level_set/reinitialization_elliptic_operation.hpp>
 #include <meltpooldg/level_set/reinitialization_geometric_operation.hpp>
+#include <meltpooldg/level_set/reinitialization_geometric_projection_operation.hpp>
 #include <meltpooldg/level_set/reinitialization_hyperbolic_CG_operation.hpp>
 #include <meltpooldg/level_set/reinitialization_hyperbolic_DG_operation.hpp>
 #include <meltpooldg/level_set/reinitialization_olsson_operation_adaflo_wrapper.hpp>
@@ -108,7 +109,8 @@ namespace MeltPoolDG::LevelSet
         output_results(time_iterator->get_current_time_step_number(),
                        time_iterator->get_current_time());
       }
-    else if (param.reinit.modeltype == ModelType::elliptic)
+    else if (param.reinit.modeltype == ModelType::elliptic or
+             param.reinit.modeltype == ModelType::geometric_projection)
       {
         while (!time_iterator->is_finished())
           {
@@ -251,6 +253,12 @@ namespace MeltPoolDG::LevelSet
           {
             reinit_operation = std::make_unique<ReinitializationGeometricOperation<dim, number>>(
               *scratch_data, param.reinit, reinit_dof_idx, reinit_quad_idx);
+          }
+        else if (param.reinit.modeltype == ModelType::geometric_projection)
+          {
+            reinit_operation =
+              std::make_unique<ReinitializationGeometricProjectionOperation<dim, number>>(
+                *scratch_data, param.reinit, reinit_dof_idx, reinit_quad_idx);
           }
         else
           AssertThrow(false, ExcNotImplemented());

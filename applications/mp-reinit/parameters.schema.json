@@ -301,7 +301,8 @@
           "enum": [
             "olsson2007",
             "elliptic",
-            "geometric"
+            "geometric",
+            "geometric_projection"
           ],
           "description": "Sets the type of reinitialization model that should be used.",
           "default": "olsson2007"

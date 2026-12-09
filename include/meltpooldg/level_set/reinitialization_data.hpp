@@ -29,7 +29,16 @@ namespace MeltPoolDG::LevelSet
 
   BETTER_ENUM(HyperbolicWeightingFunctionType, char, smoothed_signum, initial_levelset)
 
-  BETTER_ENUM(ModelType, char, olsson2007, elliptic, geometric)
+  BETTER_ENUM(ModelType,
+              char,
+              // hyperbolic reinitialization (Olsson et al., 2007)
+              olsson2007,
+              // elliptic reinitialization (Adams et al., 2019)
+              elliptic,
+              // geometric signed-distance solver
+              geometric,
+              // L2 projection of the closest-point signed distance to the zero level set
+              geometric_projection)
 
   BETTER_ENUM(InterfaceConstraintType,
               char,
