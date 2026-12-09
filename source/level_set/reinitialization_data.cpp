@@ -306,6 +306,18 @@ namespace MeltPoolDG::LevelSet
                                    "and the reinitialization operation have to be computed "
                                    "either matrix-based or matrix-free."));
     hyperbolic.check_input_parameters(fe, linear_solver, interface_thickness_parameter.type);
+    if (modeltype == ModelType::geometric_projection)
+      {
+        AssertThrow(fe.type == FiniteElementType::FE_Q,
+                    dealii::ExcMessage("The geometric projection reinitialization is only "
+                                       "implemented for FE_Q elements."));
+        AssertThrow(linear_solver.do_matrix_free,
+                    dealii::ExcMessage("The geometric projection reinitialization is only "
+                                       "implemented matrix-free."));
+        AssertThrow(linear_solver.preconditioner_type == PreconditionerType::Identity,
+                    dealii::ExcMessage("The geometric projection reinitialization is only "
+                                       "implemented without preconditioner."));
+      }
     predictor.check_input_parameters();
   }
 

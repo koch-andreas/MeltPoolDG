@@ -370,7 +370,7 @@
             "default_value": "olsson2007",
             "documentation": "Sets the type of reinitialization model that should be used.",
             "pattern": "38",
-            "pattern_description": "[Selection olsson2007|elliptic|geometric ]",
+            "pattern_description": "[Selection olsson2007|elliptic|geometric|geometric_projection ]",
             "actions": "38"
         },
         "interface thickness parameter":
