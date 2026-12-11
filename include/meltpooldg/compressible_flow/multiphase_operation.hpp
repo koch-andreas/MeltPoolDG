@@ -29,6 +29,7 @@
 #include <deal.II/non_matching/mesh_classifier.h>
 
 #include <meltpooldg/compressible_flow/boundary_conditions.hpp>
+#include <meltpooldg/compressible_flow/interface_velocity_data.hpp>
 #include <meltpooldg/compressible_flow/multiphase_band_solver.hpp>
 #include <meltpooldg/compressible_flow/multiphase_operation.hpp>
 #include <meltpooldg/compressible_flow/multiphase_operator.hpp>
@@ -130,6 +131,16 @@ namespace MeltPoolDG::Multiphase
      */
     void
     set_body_force(std::unique_ptr<dealii::Function<dim>> body_force_in);
+
+    /**
+     * @brief Set the interface curvature used for the surface tension pressure jump.
+     *
+     * @param curvature_in Curvature field on the DoFHandler of the level-set field, with ghost
+     * values updated. It has to be positive for a convex liquid phase. Only a pointer is stored,
+     * so the vector has to outlive this object and has to be kept up to date by the caller.
+     */
+    void
+    set_curvature(const VectorType &curvature_in);
 
     /**
      * @brief Add external fluid forces (e.g. gravity, ...).
@@ -281,6 +292,13 @@ namespace MeltPoolDG::Multiphase
      */
     const dealii::DoFHandler<dim> &
     get_dof_handler() const;
+
+    /**
+     * @brief Normal velocity of the phase interface at the interface quadrature points of the
+     * locally owned cells, computed by the interface flux in the last time step (solve()).
+     */
+    const InterfaceVelocityData<dim, number> &
+    get_interface_velocity_data() const;
 
     /**
      * @brief Create and return the appropriate compressible multiphase operator variant.
@@ -502,6 +520,17 @@ namespace MeltPoolDG::Multiphase
   CompressibleMultiphaseOperation<dim, number>::get_dof_handler() const
   {
     return multiphase_scratch_data.scratch_data.get_dof_handler(multiphase_scratch_data.dof_idx);
+  }
+
+  template <int dim, typename number>
+  const InterfaceVelocityData<dim, number> &
+  CompressibleMultiphaseOperation<dim, number>::get_interface_velocity_data() const
+  {
+    return std::visit(
+      [](const auto &op) -> const InterfaceVelocityData<dim, number> & {
+        return op.get_interface_velocity_data();
+      },
+      cmp_operator);
   }
 
 } // namespace MeltPoolDG::Multiphase

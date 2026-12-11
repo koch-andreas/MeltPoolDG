@@ -116,6 +116,11 @@ namespace MeltPoolDG::CompressibleFlow
     output_manager.add_material_quantities_post_processor(
       std::make_unique<MaterialVariablesPostProcessor<dim, number, OutputView>>(
         create_output_view));
+
+    AssertThrow(comp_flow_data_in.time_integrator.integrator_type ==
+                  TimeIntegration::TimeIntegratorSchemes::explicit_euler,
+                dealii::ExcMessage("The single-phase cut compressible flow solver only supports "
+                                   "explicit Euler time integration."));
   }
 
   template <int dim, typename number>
@@ -427,7 +432,8 @@ namespace MeltPoolDG::CompressibleFlow
                                             flow_scratch_data.flow_data.fe.degree,
                                             false /*is_two_phase*/,
                                             true /*is_dg*/,
-                                            mapping_info_faces);
+                                            mapping_info_faces,
+                                            flow_scratch_data.cut->n_additional_quadrature_points);
   }
 
   template <int dim, typename number>

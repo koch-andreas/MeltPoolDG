@@ -237,6 +237,15 @@ namespace MeltPoolDG::CompressibleFlow
     /// Pointer to the body force function
     std::unique_ptr<dealii::Function<dim>> body_force;
 
+    /// DoF index of the level-set field within the matrix-free object (required for the
+    /// evaluation of the interface curvature)
+    unsigned int level_set_dof_idx = dealii::numbers::invalid_unsigned_int;
+
+    /// Pointer to the interface curvature, given on the DoFHandler of the level-set field
+    /// (positive for a convex liquid phase); only required for a nonzero surface tension
+    /// coefficient
+    const VectorType *curvature = nullptr;
+
     /**
      * @brief Set up the internal data structures.
      *

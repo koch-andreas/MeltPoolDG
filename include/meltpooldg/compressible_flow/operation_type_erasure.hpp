@@ -7,6 +7,7 @@
 #include <deal.II/lac/la_parallel_vector.h>
 
 #include <meltpooldg/compressible_flow/boundary_conditions.hpp>
+#include <meltpooldg/compressible_flow/interface_velocity_data.hpp>
 #include <meltpooldg/compressible_flow/utils.hpp>
 #include <meltpooldg/cut/cut_data.hpp>
 #include <meltpooldg/utilities/profiling_monitor.hpp>
@@ -216,6 +217,18 @@ namespace MeltPoolDG::CompressibleFlow
      *
      * @return A constant reference to the solution vector.
      */
+    /**
+     * @brief Normal velocity of the phase interface at the interface quadrature points, computed
+     * by the interface flux in the last time step.
+     *
+     * @note Only provided by two-phase operations (e.g. the compressible multiphase operation).
+     */
+    const Multiphase::InterfaceVelocityData<dim, number> &
+    get_interface_velocity_data() const
+    {
+      return operation_pimpl->get_interface_velocity_data();
+    }
+
     const VectorType &
     get_solution() const
     {
@@ -301,6 +314,9 @@ namespace MeltPoolDG::CompressibleFlow
       virtual void
       register_monitors(Profiling::ProfilingMonitor<number> &profiling_monitor,
                         const Profiling::ProfilingVerbosity  verbosity) = 0;
+
+      virtual const Multiphase::InterfaceVelocityData<dim, number> &
+      get_interface_velocity_data() const = 0;
 
       virtual const VectorType &
       get_solution() const = 0;
@@ -412,6 +428,22 @@ namespace MeltPoolDG::CompressibleFlow
           operation->register_monitors(profiling_monitor, verbosity);
         else
           (void)profiling_monitor;
+      }
+
+      const Multiphase::InterfaceVelocityData<dim, number> &
+      get_interface_velocity_data() const override
+      {
+        // interface velocities are only provided by two-phase operations
+        if constexpr (requires { operation->get_interface_velocity_data(); })
+          return operation->get_interface_velocity_data();
+        else
+          {
+            AssertThrow(false,
+                        dealii::ExcMessage("Interface velocities are not provided by this "
+                                           "compressible flow operation."));
+            static const Multiphase::InterfaceVelocityData<dim, number> empty;
+            return empty;
+          }
       }
 
       const VectorType &

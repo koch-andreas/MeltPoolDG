@@ -19,6 +19,7 @@
 
 #include <meltpooldg/compressible_flow/data_types.hpp>
 #include <meltpooldg/compressible_flow/kernels.hpp>
+#include <meltpooldg/compressible_flow/operation_scratch_data.hpp>
 #include <meltpooldg/compressible_flow/state_views.hpp>
 #include <meltpooldg/compressible_flow/utils.hpp>
 #include <meltpooldg/core/material.hpp>
@@ -272,6 +273,11 @@ namespace MeltPoolDG::Multiphase
    * @param convective_kernel_gas Object with reference to the material data needed for convective
    * flux calculations in the gas phase.
    * @param m_dot_evap Current evaporation mass flux (SI: in kg/(m^2 s)).
+   * @param delta_p Pressure jump at the interface due to surface tension, $\Delta p = p^*_{gas} -
+   * p^*_{liquid}$, between the intermediate states of the gas and the liquid phase (SI: Pa). For a
+   * constant surface tension coefficient $\sigma$, it reads $\Delta p = -\sigma \kappa$ with the
+   * curvature $\kappa$ of the interface, which is positive for a convex liquid phase (e.g.
+   * $\Delta p = \sigma / r$ for a gas bubble of radius $r$ in 2D).
    *
    * @return Tuple, containing the convective fluxes for liquid and gas phase, respectively, and the
    * interface normal velocity.
@@ -295,7 +301,8 @@ namespace MeltPoolDG::Multiphase
         const dealii::Tensor<1, dim, dealii::VectorizedArray<number>> &normal,
         const ConvectiveKernel                                        &convective_kernel_liquid,
         const ConvectiveKernel                                        &convective_kernel_gas,
-        const number                                                  &m_dot_evap)
+        const number                                                  &m_dot_evap,
+        const dealii::VectorizedArray<number>                         &delta_p)
   {
     // Note: Variables, that are relevant for both the liquid and the gas phase, are considered as
     // arrays of length 2 in the following. The first element refers to the liquid phase and the
@@ -357,9 +364,6 @@ namespace MeltPoolDG::Multiphase
       }
 
     // 4) calculate intermediate velocity states
-
-    // TODO: consider surface tension for dim>1 here
-    const dealii::VectorizedArray<number> delta_p = 0.;
 
     // TODO: consider Hertz-Knudsen theory for evaporation mass flux here
     std::array<dealii::VectorizedArray<number>, 2> tmp_1;
@@ -512,6 +516,8 @@ namespace MeltPoolDG::Multiphase
    * Navier-Stokes operator.
    * @param m_dot_evap Current evaporation mass flux (SI: in kg/(m^2 s)).
    * @param delta_T Current temperature jump at the interface (T^l - T^g) (SI: in K)
+   * @param delta_p Pressure jump at the interface due to surface tension, $\Delta p = p_{gas} -
+   * p_{liquid}$ (SI: Pa); see calculate_convective_interface_flux_HLLP0().
    *
    * @return Dirichlet jump for conserved quantities in conservative variable formulation.
    */
@@ -529,7 +535,8 @@ namespace MeltPoolDG::Multiphase
       const DofStateView                                                  &gas_cons_view,
       const CompressibleFlow::MultiphaseOperationScratchData<dim, number> &multiphase_scratch_data,
       const number                                                        &m_dot_evap,
-      const number                                                        &delta_T)
+      const number                                                        &delta_T,
+      const dealii::VectorizedArray<number>                               &delta_p)
   {
     ConservedVariablesType liquid_prim_data;
     ConservedVariablesType gas_prim_data;
@@ -541,16 +548,14 @@ namespace MeltPoolDG::Multiphase
     CompressibleFlow::conservative_to_primitive<dim, DofStateView, DofPrimitiveValueView>(
       gas_cons_view, gas_prim_view);
 
-    // TODO: consider surface tension here
-    const dealii::VectorizedArray<number> delta_p = 0.;
-
     // TODO: extend to general case dim>1
     ConservedVariablesType J_Dir;
 
     using Idx = CompressibleFlow::PrimitiveVariableIndex<dim>;
 
+    // pressure jump p_liquid - p_gas (surface tension and recoil pressure)
     J_Dir[Idx::pressure] =
-      delta_p - m_dot_evap * (liquid_prim_view.velocity(0) - gas_prim_view.velocity(0));
+      -delta_p - m_dot_evap * (liquid_prim_view.velocity(0) - gas_prim_view.velocity(0));
     J_Dir[Idx::velocity] =
       m_dot_evap * (1. / liquid_cons_view.density() - 1. / gas_cons_view.density());
     J_Dir[Idx::temperature] = delta_T;
@@ -604,6 +609,8 @@ namespace MeltPoolDG::Multiphase
    * @param m_dot_evap Current evaporation mass flux (SI: in kg/(m^2 s)).
    * @param delta_T Current temperature jump at the interface (T^l - T^g) (SI: in K).
    * @param laser_heat_source Current value of the laser heat source (SI: in W/m^2).
+   * @param delta_p Pressure jump at the interface due to surface tension, $\Delta p = p_{gas} -
+   * p_{liquid}$ (SI: Pa); see calculate_convective_interface_flux_HLLP0().
    *
    * @return Pair of interface viscous fluxes for liquid and gas phase, which are weighted with the
    * test functions.
@@ -633,7 +640,8 @@ namespace MeltPoolDG::Multiphase
       const number                                                        &cell_size,
       const number                                                        &m_dot_evap,
       const number                                                        &delta_T,
-      const number                                                        &laser_heat_source)
+      const number                                                        &laser_heat_source,
+      const dealii::VectorizedArray<number>                               &delta_p)
   {
     // enumeration for conserved variables component indices
     using Idx = std::conditional_t<
@@ -695,7 +703,7 @@ namespace MeltPoolDG::Multiphase
                                                          DofValueView,
                                                          DofPrimitiveValueView,
                                                          DofPrimitiveStateView>(
-        liquid_state, gas_state, multiphase_scratch_data, m_dot_evap, delta_T);
+        liquid_state, gas_state, multiphase_scratch_data, m_dot_evap, delta_T, delta_p);
 
     const number penalty_parameter =
       std::min(liquid_state.dynamic_viscosity() /
@@ -747,6 +755,8 @@ namespace MeltPoolDG::Multiphase
    * Navier-Stokes operator.
    * @param m_dot_evap Current evaporation mass flux (SI: in kg/(m^2 s)).
    * @param delta_T Current temperature jump at the interface (T^l - T^g) (SI: in K).
+   * @param delta_p Pressure jump at the interface due to surface tension, $\Delta p = p_{gas} -
+   * p_{liquid}$ (SI: Pa); see calculate_convective_interface_flux_HLLP0().
    *
    * @return Pair of interface viscous fluxes for liquid and gas phase, which are weighted with the
    * gradient of the test functions.
@@ -773,7 +783,8 @@ namespace MeltPoolDG::Multiphase
       const DiffusiveKernel                                         &diffusive_kernel_gas,
       const CompressibleFlow::MultiphaseOperationScratchData<dim, number> &multiphase_scratch_data,
       const number                                                        &m_dot_evap,
-      const number                                                        &delta_T)
+      const number                                                        &delta_T,
+      const dealii::VectorizedArray<number>                               &delta_p)
   {
     const auto J_Dir_cons =
       calculate_Dirichlet_jump_in_conservative_variables<dim,
@@ -783,7 +794,7 @@ namespace MeltPoolDG::Multiphase
                                                          DofValueView,
                                                          DofPrimitiveValueView,
                                                          DofPrimitiveStateView>(
-        liquid_state, gas_state, multiphase_scratch_data, m_dot_evap, delta_T);
+        liquid_state, gas_state, multiphase_scratch_data, m_dot_evap, delta_T, delta_p);
 
     const auto u_liquid_star =
       UtilityFunctions::calculate_arithmetic_phase_weighted_average(visc_ave_weight_phase_gas,
@@ -820,7 +831,10 @@ namespace MeltPoolDG::Multiphase
    * approach.
    *
    * This function calculates the viscous interface flux for direct incorporation in the weak form
-   * in combination with a penalty term for the temperature jump constraint.
+   * in combination with penalty terms for the temperature jump constraint and, for dim > 1, the
+   * tangential no-slip constraint. The penalty coefficient of the latter is
+   * γ (p + 1)² μ_h / h with the harmonic mean μ_h = 2 μ_l μ_g / (μ_l + μ_g) of the dynamic
+   * viscosities (γ = `penalty parameter tangential velocity jump`, 0 switches it off).
    *
    * @param liquid_state State view for liquid phase at quadrature point on the (unfitted)
    * interface.
@@ -902,9 +916,45 @@ namespace MeltPoolDG::Multiphase
     const ConservedVariablesGradType viscous_flux_gas =
       diffusive_kernel_gas.flux(gas_state.value(), gas_state.gradient_value());
 
-    ConservedVariablesType penalty_term_dT;
-    penalty_term_dT[Idx::energy] =
-      multiphase_scratch_data.phase_coupling.hllp0_and_penalty.penalty_parameter_temperature_jump *
+    const auto &penalty_data = multiphase_scratch_data.phase_coupling.hllp0_and_penalty;
+
+    ConservedVariablesType penalty_term;
+
+    // weakly enforce the tangential no-slip condition at the interface (dim > 1) with a penalty
+    // term on the tangential velocity jump, including the work of the penalty force
+    if constexpr (dim > 1)
+      {
+        const number mu_liquid = multiphase_scratch_data.material_liquid.dynamic_viscosity;
+        const number mu_gas    = multiphase_scratch_data.material_gas.dynamic_viscosity;
+        const number mu_harmonic =
+          (mu_liquid + mu_gas > 0.) ? 2. * mu_liquid * mu_gas / (mu_liquid + mu_gas) : 0.;
+        const number degree = multiphase_scratch_data.flow_data.fe.degree;
+
+        const number slip_penalty_parameter =
+          penalty_data.penalty_parameter_tangential_velocity_jump * (degree + 1.) *
+          (degree + 1.) * mu_harmonic / cell_size;
+
+        const dealii::Tensor<1, dim, dealii::VectorizedArray<number>> jump_vel =
+          vel_liquid - vel_gas;
+        const dealii::Tensor<1, dim, dealii::VectorizedArray<number>> jump_vel_t =
+          jump_vel - (jump_vel * normal) * normal;
+
+        using IdxMomentum = CompressibleFlow::ConservedVariableIndex<dim>;
+        for (unsigned int d = 0; d < dim; ++d)
+          {
+            penalty_term[IdxMomentum::momentum + d] = slip_penalty_parameter * jump_vel_t[d];
+            J_Rob[IdxMomentum::momentum + d]        = m_dot_evap * jump_vel_t[d];
+          }
+
+        // jump_vel_t is tangential, so only the tangential part of the averaged velocity
+        // contributes to the work term
+        const dealii::Tensor<1, dim, dealii::VectorizedArray<number>> ave_vel =
+          0.5 * (vel_liquid + vel_gas);
+        penalty_term[Idx::energy] = slip_penalty_parameter * (jump_vel_t * ave_vel);
+      }
+
+    penalty_term[Idx::energy] +=
+      penalty_data.penalty_parameter_temperature_jump *
       (liquid_state.thermal_conductivity() + gas_state.thermal_conductivity()) / (2. * cell_size) *
       ((liquid_state.temperature() - gas_state.temperature()) - delta_T);
 
@@ -916,10 +966,10 @@ namespace MeltPoolDG::Multiphase
         contract_tensor_with_vector(viscous_flux_gas, normal));
 
     const ConservedVariablesType total_viscous_flux_liquid =
-      -J_Rob * visc_ave_weight_phase_liquid - weighted_viscous_flux + penalty_term_dT;
+      -J_Rob * visc_ave_weight_phase_liquid - weighted_viscous_flux + penalty_term;
 
     const ConservedVariablesType total_viscous_flux_gas =
-      -J_Rob * visc_ave_weight_phase_gas + weighted_viscous_flux - penalty_term_dT;
+      -J_Rob * visc_ave_weight_phase_gas + weighted_viscous_flux - penalty_term;
 
     return {total_viscous_flux_liquid, total_viscous_flux_gas};
   }

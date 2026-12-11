@@ -41,7 +41,12 @@ namespace MeltPoolDG::Multiphase
     } laser_heat_source;
 
     /// Numerical method for interface jump enforcement
-    InterfaceNumericalMethod type = InterfaceNumericalMethod::HLLP0_and_SIPG;
+    InterfaceNumericalMethod type = InterfaceNumericalMethod::HLLP0_and_penalty;
+
+    /// Constant surface tension coefficient (SI: N/m). The resulting pressure jump at the interface
+    /// is $p_{gas} - p_{liquid} = -\sigma \kappa$ with the curvature $\kappa$, which is positive
+    /// for a convex liquid phase.
+    number surface_tension_coefficient = 0.;
 
     /// Parameters specifically for the penalty interface numerical method
     struct Penalty
@@ -84,6 +89,14 @@ namespace MeltPoolDG::Multiphase
       /// Penalty parameter for temperature jump constraint
       number penalty_parameter_temperature_jump = 1.;
 
+      /**
+       * Penalty parameter γ of the tangential no-slip constraint (only for dim > 1). The penalty
+       * coefficient is γ (p + 1)² μ_h / h with the harmonic mean μ_h = 2 μ_l μ_g / (μ_l + μ_g)
+       * of the dynamic viscosities, so the constraint vanishes if one phase is inviscid. The
+       * default 0 switches the constraint off.
+       */
+      number penalty_parameter_tangential_velocity_jump = 0.;
+
       /// Temperature jump (T_liquid - T_gas)
       number delta_T = 0.;
     } hllp0_and_penalty;
@@ -125,6 +138,15 @@ namespace MeltPoolDG::Multiphase
                           "Laser power density [W/m²]",
                           dealii::Patterns::Double(0., std::numeric_limits<number>::max()));
         prm.leave_subsection();
+        prm.add_parameter(
+          "surface tension coefficient",
+          surface_tension_coefficient,
+          "Constant surface tension coefficient (N/m). The resulting pressure jump at the interface "
+          "is p_gas - p_liquid = -sigma * kappa with the interface curvature kappa, which is "
+          "positive for a convex liquid phase. Currently only supported for the interface "
+          "numerical methods \"HLLP0_and_SIPG\" and \"HLLP0_and_penalty\". The minimum value is "
+          "0.",
+          dealii::Patterns::Double(0., std::numeric_limits<number>::max()));
         prm.add_parameter("type",
                           type,
                           "Numerical method for enforcing interface jump conditions. "
@@ -176,6 +198,13 @@ namespace MeltPoolDG::Multiphase
                           hllp0_and_penalty.penalty_parameter_temperature_jump,
                           "Penalty parameter for the temperature jump constraint.",
                           dealii::Patterns::Double(0., std::numeric_limits<number>::max()));
+        prm.add_parameter(
+          "penalty parameter tangential velocity jump",
+          hllp0_and_penalty.penalty_parameter_tangential_velocity_jump,
+          "Penalty parameter of the tangential no-slip constraint at the interface (dim > 1), "
+          "scaled with (p + 1)^2 times the harmonic mean of the dynamic viscosities divided by the "
+          "cell size. 0 switches the constraint off.",
+          dealii::Patterns::Double(0., std::numeric_limits<number>::max()));
         prm.add_parameter("delta T",
                           hllp0_and_penalty.delta_T,
                           "Temperature jump at the interface.",
@@ -202,6 +231,13 @@ namespace MeltPoolDG::Multiphase
                         "You have to set the temperature constraint penalty factor for penalty "
                         "method."));
         }
+
+      if (surface_tension_coefficient > 0.)
+        AssertThrow(type == InterfaceNumericalMethod::HLLP0_and_SIPG or
+                      type == InterfaceNumericalMethod::HLLP0_and_penalty,
+                    dealii::ExcMessage(
+                      "Surface tension is currently only supported for the interface numerical "
+                      "methods 'HLLP0_and_SIPG' and 'HLLP0_and_penalty'."));
 
       if (evaporation_model == EvaporationModelType::Knight)
         AssertThrow(type == InterfaceNumericalMethod::HLLP0_and_penalty,

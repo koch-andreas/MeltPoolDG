@@ -26,6 +26,7 @@
 #include <deal.II/lac/la_parallel_vector.h>
 #include <deal.II/lac/vector.h>
 
+#include <deal.II/non_matching/mesh_classifier.h>
 #include <deal.II/non_matching/quadrature_generator.h>
 
 #include <deal.II/numerics/vector_tools_interpolate.h>
@@ -1813,6 +1814,134 @@ namespace MeltPoolDG::LevelSet
       {
         EXPECT_LT(errors[0][i], tolerances[i]);
         EXPECT_LT(errors[1][i], i < 3 ? errors[0][i] : tolerances[i]);
+      }
+  }
+
+  TEST(NarrowBandLevelSetTest, InterpolateToContinuousField2D)
+  {
+    // Handover of the narrow-band level set (FE_DGQ, p = 2) to a continuous FE_Q level set in the
+    // whole domain (e.g., for a cutDG flow solver): on the stored cells, the nodal values
+    // interpolate the narrow-band polynomial, i.e., the nodal values are exact at the nodes of
+    // the narrow band (FE_Q, p = 1: vertices) and the error with respect to the exact signed
+    // distance is the interpolation error O(h^3) of the narrow band otherwise (FE_Q, p = 3); on
+    // the other cells, the values are s_K 3 h. The classification of the cells (MeshClassifier) is
+    // identical to the one of the interpolated exact level set.
+    const dealii::Point<2>                            center(0.031, -0.027);
+    const double                                      radius = 0.5;
+    const dealii::ScalarFunctionFromFunctionObject<2> circle(
+      [&](const dealii::Point<2> &p) { return radius - p.distance(center); });
+
+    for (const unsigned int fe_degree_q : {1U, 3U})
+      {
+        std::vector<double> errors;
+        for (const unsigned int n_refinements : {4U, 5U})
+          {
+            dealii::parallel::distributed::Triangulation<2> triangulation(MPI_COMM_WORLD);
+            dealii::GridGenerator::hyper_cube(triangulation, -1., 1.);
+            triangulation.refine_global(n_refinements);
+            const double h = 2. / dealii::Utilities::pow(2, n_refinements);
+
+            ScratchData<2, 2, number> scratch_data(MPI_COMM_WORLD, 0, true);
+            const dealii::MappingQ<2> mapping(1);
+            scratch_data.set_mapping(std::make_shared<dealii::MappingQ<2>>(1));
+
+            NarrowBandData<number>                 narrow_band_data;
+            NarrowBandLevelSetOperation<2, number> operation(
+              scratch_data,
+              triangulation,
+              narrow_band_data,
+              2,
+              std::make_shared<dealii::Functions::ZeroFunction<2>>(2));
+            operation.set_initial_condition(circle, false);
+
+            // continuous level set in the whole domain
+            const dealii::FE_Q<2> fe_q(fe_degree_q);
+            dealii::DoFHandler<2> dof_handler(triangulation);
+            dof_handler.distribute_dofs(fe_q);
+            const auto make_vector = [&]() {
+              return VectorType(dof_handler.locally_owned_dofs(),
+                                dealii::DoFTools::extract_locally_relevant_dofs(dof_handler),
+                                MPI_COMM_WORLD);
+            };
+
+            VectorType level_set = make_vector();
+            NarrowBand::interpolate_to_continuous_field<2, number>(
+              operation.get_dof_handler_cut(),
+              operation.get_level_set(),
+              dof_handler,
+              [&](const dealii::Triangulation<2>::active_cell_iterator &cell) {
+                const int sign = operation.get_cell_signs()[cell->active_cell_index()];
+                EXPECT_NE(sign, 0);
+                return sign * 3. * h;
+              },
+              level_set);
+
+            VectorType level_set_exact = make_vector();
+            dealii::VectorTools::interpolate(mapping, dof_handler, circle, level_set_exact);
+            level_set_exact.update_ghost_values();
+
+            // nodal errors on the stored cells, values on the other cells
+            double                                       error = 0.;
+            std::vector<dealii::types::global_dof_index> dof_indices(fe_q.n_dofs_per_cell());
+            for (const auto &cell : dof_handler.active_cell_iterators())
+              {
+                if (not cell->is_locally_owned())
+                  continue;
+                cell->get_dof_indices(dof_indices);
+                const bool is_stored =
+                  cell->as_dof_handler_iterator(operation.get_dof_handler_cut())
+                    ->get_fe()
+                    .n_dofs_per_cell() > 0;
+                for (const auto index : dof_indices)
+                  {
+                    const double value = level_set(index), value_exact = level_set_exact(index);
+                    if (is_stored)
+                      error = std::max(error, std::abs(value - value_exact));
+                    // the sign is correct away from the interface
+                    if (std::abs(value_exact) > 0.1 * h)
+                      EXPECT_GT(value * value_exact, 0.) << "at DoF " << index;
+                  }
+                if (not is_stored)
+                  for (const auto index : dof_indices)
+                    {
+                      // values s_K 3 h or nodal values of an adjacent stored cell
+                      EXPECT_GE(std::abs(level_set(index)), 0.5 * h);
+                      EXPECT_GT(level_set(index) * level_set_exact(index), 0.);
+                    }
+              }
+            errors.push_back(dealii::Utilities::MPI::max(error, MPI_COMM_WORLD));
+
+            // identical classification of the cells
+            dealii::NonMatching::MeshClassifier<2> classifier(dof_handler, level_set);
+            dealii::NonMatching::MeshClassifier<2> classifier_exact(dof_handler, level_set_exact);
+            classifier.reclassify();
+            classifier_exact.reclassify();
+            unsigned int n_different = 0, n_intersected = 0;
+            for (const auto &cell : triangulation.active_cell_iterators())
+              if (cell->is_locally_owned())
+                {
+                  n_different += classifier.location_to_level_set(cell) !=
+                                 classifier_exact.location_to_level_set(cell);
+                  n_intersected += classifier.location_to_level_set(cell) ==
+                                   dealii::NonMatching::LocationToLevelSet::intersected;
+                }
+            EXPECT_EQ(dealii::Utilities::MPI::sum(n_different, MPI_COMM_WORLD), 0U);
+            EXPECT_GT(dealii::Utilities::MPI::sum(n_intersected, MPI_COMM_WORLD), 0U);
+          }
+
+        if (fe_degree_q == 1)
+          {
+            // nodes of the narrow band
+            EXPECT_LT(errors[0], 1e-14);
+            EXPECT_LT(errors[1], 1e-14);
+          }
+        else
+          {
+            // interpolation error of the narrow band (p = 2): O(h^3) (observed for 16^2 and 32^2
+            // cells: 4.7e-4 and 2.5e-5)
+            EXPECT_LT(errors[0], 1e-3);
+            EXPECT_LT(errors[1], errors[0] / 5.);
+          }
       }
   }
 

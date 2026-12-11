@@ -59,6 +59,85 @@ namespace MeltPoolDG::LevelSet::NarrowBand
   }
 
   template <int dim, typename number>
+  void
+  interpolate_to_continuous_field(
+    const dealii::DoFHandler<dim>                            &dof_handler_band,
+    const dealii::LinearAlgebra::distributed::Vector<number> &band_field,
+    const dealii::DoFHandler<dim>                            &dof_handler,
+    const CellFunction<dim, number>                          &outside_value,
+    dealii::LinearAlgebra::distributed::Vector<number>       &field)
+  {
+    using VectorType = dealii::LinearAlgebra::distributed::Vector<number>;
+
+    AssertThrow(&dof_handler_band.get_triangulation() == &dof_handler.get_triangulation(),
+                dealii::ExcMessage("The DoFHandlers must share the triangulation."));
+    AssertThrow(not dof_handler.has_hp_capabilities() and dof_handler.get_fe().has_support_points(),
+                dealii::ExcMessage("The target DoFHandler must have one FE with support points."));
+
+    const auto &fe             = dof_handler.get_fe();
+    const auto &support_points = fe.get_unit_support_points();
+
+    band_field.update_ghost_values();
+
+    // sums and counts of the values of the cells in the band and of the other cells
+    VectorType band_sum, band_count, outside_sum, outside_count;
+    for (auto *vector : {&band_sum, &band_count, &outside_sum, &outside_count})
+      vector->reinit(field);
+    field.zero_out_ghost_values();
+
+    std::vector<dealii::types::global_dof_index> dof_indices(fe.n_dofs_per_cell());
+    dealii::Vector<number>                       band_values;
+
+    for (const auto &cell : dof_handler.active_cell_iterators())
+      {
+        if (not cell->is_locally_owned())
+          continue;
+
+        cell->get_dof_indices(dof_indices);
+
+        const auto  cell_band = cell->as_dof_handler_iterator(dof_handler_band);
+        const auto &fe_band   = cell_band->get_fe();
+        if (fe_band.n_dofs_per_cell() > 0)
+          {
+            band_values.reinit(fe_band.n_dofs_per_cell());
+            cell_band->get_dof_values(band_field, band_values);
+            for (unsigned int i = 0; i < fe.n_dofs_per_cell(); ++i)
+              {
+                number value = 0.;
+                for (unsigned int j = 0; j < fe_band.n_dofs_per_cell(); ++j)
+                  value += band_values[j] * fe_band.shape_value(j, support_points[i]);
+                band_sum(dof_indices[i]) += value;
+                band_count(dof_indices[i]) += 1.;
+              }
+          }
+        else
+          {
+            const number value = outside_value(cell);
+            for (const auto index : dof_indices)
+              {
+                outside_sum(index) += value;
+                outside_count(index) += 1.;
+              }
+          }
+      }
+
+    for (auto *vector : {&band_sum, &band_count, &outside_sum, &outside_count})
+      vector->compress(dealii::VectorOperation::add);
+
+    for (unsigned int i = 0; i < field.locally_owned_size(); ++i)
+      {
+        if (band_count.local_element(i) > 0.)
+          field.local_element(i) = band_sum.local_element(i) / band_count.local_element(i);
+        else if (outside_count.local_element(i) > 0.)
+          field.local_element(i) = outside_sum.local_element(i) / outside_count.local_element(i);
+        else
+          field.local_element(i) = 0.;
+      }
+
+    field.update_ghost_values();
+  }
+
+  template <int dim, typename number>
   std::vector<bool>
   compute_cut_cells(const dealii::DoFHandler<dim>                            &dof_handler,
                     const dealii::LinearAlgebra::distributed::Vector<number> &level_set,
@@ -763,6 +842,12 @@ namespace MeltPoolDG::LevelSet::NarrowBand
     const dealii::hp::FECollection<dim> &,                                                   \
     dealii::DoFHandler<dim> &,                                                               \
     const dealii::hp::FECollection<dim> &);                                                  \
+  template void interpolate_to_continuous_field<dim, double>(                                \
+    const dealii::DoFHandler<dim> &,                                                         \
+    const dealii::LinearAlgebra::distributed::Vector<double> &,                              \
+    const dealii::DoFHandler<dim> &,                                                         \
+    const CellFunction<dim, double> &,                                                       \
+    dealii::LinearAlgebra::distributed::Vector<double> &);                                   \
   template void copy_common_cell_values<dim, double>(                                        \
     const dealii::DoFHandler<dim> &,                                                         \
     const dealii::LinearAlgebra::distributed::Vector<double> &,                              \

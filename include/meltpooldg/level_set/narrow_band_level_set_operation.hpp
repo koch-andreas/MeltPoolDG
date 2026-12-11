@@ -169,12 +169,23 @@ namespace MeltPoolDG::LevelSet
     get_continuous_level_set() const;
 
     /**
+     * @brief Signs (+1, -1) of the level set on the locally owned and ghost cells, which are not
+     * cut, indexed by the active cell index (0: unknown, e.g., on the stored cells).
+     */
+    const std::vector<int> &
+    get_cell_signs() const;
+
+    /**
      * @brief Attach the level-set field on the stored cells ("level_set") and on the band
      * ("level_set_band") to the output. If enabled, the continuous level set ("level_set_cg"), the
      * normal vector ("normal") and the curvature ("curvature") are attached as well.
+     *
+     * @param prefix Prefix of the names of the output vectors (e.g., to avoid name collisions with
+     * other output vectors).
      */
     void
-    attach_output_vectors(GenericDataOut<dim, number> &data_out) const;
+    attach_output_vectors(GenericDataOut<dim, number> &data_out,
+                          const std::string           &prefix = "") const;
 
     /**
      * @brief Restart: attach the cell-wise state of the narrow band to the triangulation, such

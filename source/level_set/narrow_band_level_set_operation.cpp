@@ -1022,18 +1022,26 @@ namespace MeltPoolDG::LevelSet
   }
 
   template <int dim, typename number>
+  const std::vector<int> &
+  NarrowBandLevelSetOperation<dim, number>::get_cell_signs() const
+  {
+    return cell_signs;
+  }
+
+  template <int dim, typename number>
   void
   NarrowBandLevelSetOperation<dim, number>::attach_output_vectors(
-    GenericDataOut<dim, number> &data_out) const
+    GenericDataOut<dim, number> &data_out,
+    const std::string           &prefix) const
   {
     level_set.update_ghost_values();
-    data_out.add_data_vector(dof_handler_cut, level_set, "level_set");
+    data_out.add_data_vector(dof_handler_cut, level_set, prefix + "level_set");
 
     level_set_band.update_ghost_values();
-    data_out.add_data_vector(dof_handler_band, level_set_band, "level_set_band");
+    data_out.add_data_vector(dof_handler_band, level_set_band, prefix + "level_set_band");
 
     if (continuous_level_set)
-      continuous_level_set->attach_output_vectors(data_out);
+      continuous_level_set->attach_output_vectors(data_out, prefix);
   }
 
   template <int dim, typename number>

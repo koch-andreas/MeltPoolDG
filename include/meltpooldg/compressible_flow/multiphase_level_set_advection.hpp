@@ -16,7 +16,9 @@
 
 #include <deal.II/numerics/vector_tools_interpolate.h>
 
-#include <numeric>
+#include <meltpooldg/compressible_flow/interface_velocity_data.hpp>
+
+#include <string>
 
 namespace MeltPoolDG::Multiphase
 {
@@ -82,14 +84,6 @@ namespace MeltPoolDG::Multiphase
   {
   public:
     /**
-     * @brief Constructor.
-     */
-    LevelSetAdvection();
-
-    /// Object for the oscillating water column test case
-    static LevelSetOscillatingWaterColumn<dim, number> level_set_oscillating_water_column;
-
-    /**
      * @brief Function for analytical advection of a level-set field according to computed
      * interface velocities for one-dimensional simulations.
      *
@@ -98,6 +92,8 @@ namespace MeltPoolDG::Multiphase
      * @param case_name Name of the considered simulation case.
      * @param scratch_data Scratch data object holding all relevant simulation data.
      * @param level_set_dof_idx DoF-index for the level-set field.
+     * @param interface_velocity_data Interface velocities computed by the interface flux in the
+     * last evaluation of the right-hand side of the flow operator.
      *
      * @note We consider two different strategies, depending on the simulation case. While for
      * single-interface simulations, the advection is straightforward, for two-interface
@@ -105,17 +101,18 @@ namespace MeltPoolDG::Multiphase
      * advection step.
      */
     void
-    move_level_set(auto              &level_set,
-                   const number      &time_step,
-                   const std::string &case_name,
-                   const auto        &scratch_data,
-                   const int          level_set_dof_idx)
+    move_level_set(auto                                     &level_set,
+                   const number                             &time_step,
+                   const std::string                        &case_name,
+                   const auto                               &scratch_data,
+                   const int                                 level_set_dof_idx,
+                   const InterfaceVelocityData<dim, number> &interface_velocity_data)
     {
       if (case_name == "oscillating_water_column")
         {
           // two phase boundaries
-          level_set_oscillating_water_column.update_interface_positions(time_step,
-                                                                        interface_velocity);
+          level_set_oscillating_water_column.update_interface_positions(
+            time_step, interface_velocity_data.normal_velocities);
           level_set.zero_out_ghost_values();
           dealii::VectorTools::interpolate(scratch_data->get_mapping(),
                                            scratch_data->get_dof_handler(level_set_dof_idx),
@@ -131,65 +128,29 @@ namespace MeltPoolDG::Multiphase
           // implemented. The mean value of the interface velocity is used to advect the level-set
           // field. In the future, a full level-set advection should be implemented, which uses the
           // full velocity field to advect the level-set field.
-          const number local_sum =
-            std::accumulate(interface_velocity.begin(), interface_velocity.end(), 0.);
-
-          const unsigned int local_size = interface_velocity.size();
-
-          const number global_sum =
-            dealii::Utilities::MPI::sum(local_sum, scratch_data->get_mpi_comm(level_set_dof_idx));
-
-          const unsigned int global_size =
-            dealii::Utilities::MPI::sum(local_size, scratch_data->get_mpi_comm(level_set_dof_idx));
-
-          const number velocity = global_sum / global_size;
+          const number velocity = interface_velocity_data.mean_normal_velocity(
+            scratch_data->get_mpi_comm(level_set_dof_idx));
 
           for (unsigned int i = 0; i < level_set.locally_owned_size(); ++i)
             level_set.local_element(i) += time_step * velocity;
 
           level_set.update_ghost_values();
         }
+      else if (case_name == "static_bubble")
+        {
+          // the interface is kept fixed (test of the equilibrium of the surface tension pressure
+          // jump without interface motion)
+        }
       else
         AssertThrow(false,
                     dealii::ExcMessage(
                       "Analytical function for level-set advection is "
                       "only supported for the cases 'oscillating_water_column', 'two_phase', "
-                      "and 'shell'."));
-    }
-
-    /**
-     * @brief Setter function for the computed interface velocity.
-     *
-     * @param interface_velocity_in Computed interface velocity.
-     */
-    void
-    set_interface_velocity(const number &interface_velocity_in)
-    {
-      interface_velocity.push_back(interface_velocity_in);
-    }
-
-    /**
-     * @brief Clear current interface velocity field.
-     */
-    void
-    clear_interface_velocity()
-    {
-      interface_velocity.clear();
+                      "'shell', and 'static_bubble'."));
     }
 
   private:
-    /// Vector for the phase interface velocities. Depending on the number of interfaces, the size
-    /// of the vector is variable.
-    static std::vector<number> interface_velocity;
+    /// Object for the oscillating water column test case
+    LevelSetOscillatingWaterColumn<dim, number> level_set_oscillating_water_column;
   };
-
-  template <int dim, typename number>
-  LevelSetAdvection<dim, number>::LevelSetAdvection() = default;
-
-  template <int dim, typename number>
-  std::vector<number> LevelSetAdvection<dim, number>::interface_velocity;
-
-  template <int dim, typename number>
-  LevelSetOscillatingWaterColumn<dim, number>
-    LevelSetAdvection<dim, number>::level_set_oscillating_water_column;
 } // namespace MeltPoolDG::Multiphase

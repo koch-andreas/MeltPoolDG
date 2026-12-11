@@ -291,9 +291,12 @@ namespace MeltPoolDG::LevelSet
     /**
      * @brief Attach the continuous level set ("level_set_cg"), the normal vector ("normal", vector
      * field) and the curvature ("curvature") to the output.
+     *
+     * @param prefix Prefix of the names of the output vectors.
      */
     void
-    attach_output_vectors(GenericDataOut<dim, number> &data_out) const;
+    attach_output_vectors(GenericDataOut<dim, number> &data_out,
+                          const std::string           &prefix = "") const;
 
   private:
     /**

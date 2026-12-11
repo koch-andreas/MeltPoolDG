@@ -179,7 +179,8 @@ namespace MeltPoolDG::CutUtil
     const int                                                               fe_degree,
     const bool                                                              is_two_phase,
     const bool                                                              is_dg,
-    MappingInfoVectorType<dim, number>                                      mapping_info_faces)
+    MappingInfoVectorType<dim, number>                                      mapping_info_faces,
+    const unsigned int n_additional_q_points_1d)
   {
     AssertDimension(mapping_info_cells.size(), is_two_phase ? 2 : 1);
 
@@ -187,7 +188,8 @@ namespace MeltPoolDG::CutUtil
     if (update_ghosts)
       level_set.update_ghost_values();
 
-    dealii::hp::QCollection<1> q_collection(dealii::QGauss<1>(fe_degree + 1));
+    dealii::hp::QCollection<1> q_collection(
+      dealii::QGauss<1>(fe_degree + 1 + n_additional_q_points_1d));
 
     const unsigned int n_lanes = dealii::VectorizedArray<number>::size();
     const unsigned int n_cell_batches =
@@ -588,7 +590,8 @@ namespace MeltPoolDG::CutUtil
     const bool,
     const bool,
     std::vector<
-      std::shared_ptr<dealii::NonMatching::MappingInfo<1, 1, dealii::VectorizedArray<double>>>>);
+      std::shared_ptr<dealii::NonMatching::MappingInfo<1, 1, dealii::VectorizedArray<double>>>>,
+    const unsigned int);
   template void
   compute_intersected_quadrature(
     std::vector<
@@ -601,7 +604,8 @@ namespace MeltPoolDG::CutUtil
     const bool,
     const bool,
     std::vector<
-      std::shared_ptr<dealii::NonMatching::MappingInfo<2, 2, dealii::VectorizedArray<double>>>>);
+      std::shared_ptr<dealii::NonMatching::MappingInfo<2, 2, dealii::VectorizedArray<double>>>>,
+    const unsigned int);
   template void
   compute_intersected_quadrature(
     std::vector<
@@ -614,7 +618,8 @@ namespace MeltPoolDG::CutUtil
     const bool,
     const bool,
     std::vector<
-      std::shared_ptr<dealii::NonMatching::MappingInfo<3, 3, dealii::VectorizedArray<double>>>>);
+      std::shared_ptr<dealii::NonMatching::MappingInfo<3, 3, dealii::VectorizedArray<double>>>>,
+    const unsigned int);
 
 
   template void

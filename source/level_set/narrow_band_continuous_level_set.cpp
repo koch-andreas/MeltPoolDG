@@ -677,15 +677,16 @@ namespace MeltPoolDG::LevelSet
   template <int dim, typename number>
   void
   NarrowBandContinuousLevelSet<dim, number>::attach_output_vectors(
-    GenericDataOut<dim, number> &data_out) const
+    GenericDataOut<dim, number> &data_out,
+    const std::string           &prefix) const
   {
     level_set.update_ghost_values();
-    data_out.add_data_vector(dof_handler, level_set, "level_set_cg");
+    data_out.add_data_vector(dof_handler, level_set, prefix + "level_set_cg");
 
     if (curvature_data.enable)
       {
         curvature.update_ghost_values();
-        data_out.add_data_vector(dof_handler, curvature, "curvature");
+        data_out.add_data_vector(dof_handler, curvature, prefix + "curvature");
       }
 
     // Vector-valued copy of the normal vector for the output: same active FE indices, FE_Q^dim on
@@ -731,7 +732,7 @@ namespace MeltPoolDG::LevelSet
 
     data_out.add_data_vector(dof_handler_vector,
                              normal_vector_output,
-                             std::vector<std::string>(dim, "normal"),
+                             std::vector<std::string>(dim, prefix + "normal"),
                              std::vector<DataComponentInterpretation::DataComponentInterpretation>(
                                dim, DataComponentInterpretation::component_is_part_of_vector));
   }

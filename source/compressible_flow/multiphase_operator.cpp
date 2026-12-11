@@ -1,5 +1,8 @@
 
+#include <deal.II/base/function_lib.h>
 #include <deal.II/base/vectorization.h>
+
+#include <deal.II/lac/vector.h>
 
 #include <deal.II/matrix_free/fe_evaluation.h>
 #include <deal.II/matrix_free/fe_point_evaluation.h>
@@ -17,6 +20,7 @@
 
 #include <algorithm>
 #include <bitset>
+#include <optional>
 #include <vector>
 
 
@@ -169,7 +173,7 @@ namespace MeltPoolDG::Multiphase
     time_step     = time_step_in;
 
     // reset values for interface velocity
-    level_set_advection_operator.clear_interface_velocity();
+    interface_velocity_data.clear();
 
     using local_applier_type =
       std::function<void(const MatrixFree<dim, number> &,
@@ -207,6 +211,16 @@ namespace MeltPoolDG::Multiphase
 
     const auto cell_category =
       multiphase_scratch_data.scratch_data.get_cell_range_category(cell_range);
+
+    // body force (e.g. gravity): source rho * g in the momentum equation and rho * u * g in the
+    // energy equation of both phases
+    const auto *body_force = multiphase_scratch_data.body_force.get();
+    const auto *constant_body_force_function =
+      dynamic_cast<const Functions::ConstantFunction<dim> *>(body_force);
+    Tensor<1, dim, VectorizedArray<number>> constant_body_force;
+    if (constant_body_force_function)
+      for (unsigned int d = 0; d < dim; ++d)
+        constant_body_force[d] = constant_body_force_function->value(Point<dim>(), d);
 
     // lambda function for cell integral
     auto process_cell = [&]<bool is_gas_phase, bool is_viscous, typename IntegratorType>(
@@ -267,6 +281,21 @@ namespace MeltPoolDG::Multiphase
                 darcy_damping[Idx::energy] += darcy_damping[Idx::momentum + i] * velocity[i];
 
               flux += darcy_damping;
+            }
+
+          if (body_force)
+            {
+              using Idx        = CompressibleFlow::ConservedVariableIndex<dim>;
+              const auto w     = eval.get_value(q);
+              const auto force = constant_body_force_function ?
+                                   constant_body_force :
+                                   MeltPoolDG::VectorTools::evaluate_function_at_vectorized_points(
+                                     *body_force, eval.quadrature_point(q));
+              for (unsigned int d = 0; d < dim; ++d)
+                {
+                  flux[Idx::momentum + d] += w[Idx::density] * force[d];
+                  flux[Idx::energy] += w[Idx::momentum + d] * force[d];
+                }
             }
 
           for (auto &external_force : external_forces)
@@ -330,6 +359,28 @@ namespace MeltPoolDG::Multiphase
             DomainPointEval eval_point_gas(*mapping_info_cells[CutUtil::Phase::gas], fe_point_temp);
             DomainPointEval eval_point_interface_gas(mapping_info_interface, fe_point_temp);
 
+            // evaluator for the interface curvature (given on the level-set dof handler), only
+            // needed if surface tension is considered
+            const number surface_tension_coefficient =
+              multiphase_scratch_data.phase_coupling.surface_tension_coefficient;
+            std::optional<FEPointEvaluation<1, dim, dim, VectorizedArray<number>>> curvature_eval;
+            Vector<number> curvature_dof_values;
+            if (surface_tension_coefficient > 0.)
+              {
+                AssertThrow(multiphase_scratch_data.curvature != nullptr and
+                              multiphase_scratch_data.level_set_dof_idx !=
+                                dealii::numbers::invalid_unsigned_int,
+                            ExcMessage("For a nonzero surface tension coefficient, the interface "
+                                       "curvature has to be provided to the multiphase "
+                                       "operation (set_curvature())."));
+                const auto &fe_level_set =
+                  multiphase_scratch_data.scratch_data
+                    .get_dof_handler(multiphase_scratch_data.level_set_dof_idx)
+                    .get_fe();
+                curvature_eval.emplace(mapping_info_interface, fe_level_set);
+                curvature_dof_values.reinit(fe_level_set.n_dofs_per_cell());
+              }
+
             // update current laser heat source
             const number laser_heat_source =
               update_laser_heat_source<number>(multiphase_scratch_data.phase_coupling,
@@ -392,6 +443,20 @@ namespace MeltPoolDG::Multiphase
                                                          cell_batch,
                                                          lane,
                                                          n_dofs_per_cell);
+
+                    // evaluate the interface curvature at the interface quadrature points
+                    if (curvature_eval)
+                      {
+                        multiphase_scratch_data.scratch_data.get_matrix_free()
+                          .get_cell_iterator(cell_batch,
+                                             lane,
+                                             multiphase_scratch_data.level_set_dof_idx)
+                          ->get_dof_values(*multiphase_scratch_data.curvature,
+                                           curvature_dof_values);
+                        curvature_eval->reinit(cell_batch * n_lanes + lane);
+                        curvature_eval->evaluate(make_array_view(curvature_dof_values),
+                                                 EvaluationFlags::values);
+                      }
 
                     // do domain integral in liquid phase
                     process_cell.template operator()<false, is_viscous_liquid>(
@@ -477,7 +542,21 @@ namespace MeltPoolDG::Multiphase
                                  w_liquid[Idx::momentum_x][0] / w_liquid[Idx::density][0]) *
                               normal[0][0];
 
-                            level_set_advection_operator.set_interface_velocity(interface_velocity);
+                            {
+                              const auto point = eval_point_interface_liquid.quadrature_point(q);
+                              Point<dim, number>     point_0;
+                              Tensor<1, dim, number> normal_0;
+                              for (unsigned int d = 0; d < dim; ++d)
+                                {
+                                  point_0[d]  = point[d][0];
+                                  normal_0[d] = normal[d][0];
+                                }
+                              interface_velocity_data.push_back(point_0,
+                                                                normal_0,
+                                                                interface_velocity,
+                                                                eval_point_interface_liquid.JxW(
+                                                                  q)[0]);
+                            }
 
                             eval_point_interface_liquid.submit_value(-flux_liquid, q);
                             eval_point_interface_gas.submit_value(-flux_gas, q);
@@ -519,6 +598,12 @@ namespace MeltPoolDG::Multiphase
                                 multiphase_scratch_data,
                                 evaporation_model_knight.get());
 
+                            // pressure jump due to surface tension: p_gas - p_liquid = -sigma *
+                            // kappa (the curvature kappa is positive for a convex liquid phase)
+                            VectorizedArray<number> delta_p = 0.;
+                            if (curvature_eval)
+                              delta_p = -surface_tension_coefficient * curvature_eval->get_value(q);
+
                             const auto [riemann_flux_liquid,
                                         riemann_flux_gas,
                                         velocity_interface_vec] =
@@ -532,22 +617,46 @@ namespace MeltPoolDG::Multiphase
                                 normal,
                                 ConvectiveKernel(multiphase_scratch_data.material_liquid),
                                 ConvectiveKernel(multiphase_scratch_data.material_gas),
-                                m_dot_evap);
+                                m_dot_evap,
+                                delta_p);
 
                             ConservedVariablesType flux_liquid =
                               contract_tensor_with_vector(riemann_flux_liquid, normal);
                             ConservedVariablesType flux_gas =
                               contract_tensor_with_vector(riemann_flux_gas, -normal);
-                            // TODO: consider more complex data structure for velocity for dim>1
-                            // TODO: project interface velocity in normal direction for dim>1
-                            // returns velocity with respect to the outward liquid phase pointing
-                            // normal!
-                            for (unsigned int v = 0;
-                                 v <
-                                 eval_point_interface_gas.n_active_entries_per_quadrature_batch(q);
-                                 ++v)
-                              level_set_advection_operator.set_interface_velocity(
-                                velocity_interface_vec[v]);
+                            // store the normal interface velocity (with respect to the normal
+                            // pointing out of the liquid phase) together with the position, the
+                            // normal and the weight of the quadrature point for the level-set
+                            // advection
+                            {
+                              const auto point = eval_point_interface_gas.quadrature_point(q);
+                              const auto JxW   = eval_point_interface_gas.JxW(q);
+                              // tangential velocity: mean of the velocities of both phases
+                              const auto velocity_mean =
+                                0.5 * (liquid_state.velocity() + gas_state.velocity());
+                              for (unsigned int v = 0;
+                                   v <
+                                   eval_point_interface_gas.n_active_entries_per_quadrature_batch(
+                                     q);
+                                   ++v)
+                                {
+                                  Point<dim, number>     point_v;
+                                  Tensor<1, dim, number> normal_v, velocity_v;
+                                  for (unsigned int d = 0; d < dim; ++d)
+                                    {
+                                      point_v[d]    = point[d][v];
+                                      normal_v[d]   = normal[d][v];
+                                      velocity_v[d] = velocity_mean[d][v];
+                                    }
+                                  velocity_v +=
+                                    (velocity_interface_vec[v] - velocity_v * normal_v) * normal_v;
+                                  interface_velocity_data.push_back(point_v,
+                                                                    normal_v,
+                                                                    velocity_interface_vec[v],
+                                                                    JxW[v],
+                                                                    velocity_v);
+                                }
+                            }
 
                             if (is_viscous_liquid or is_viscous_gas)
                               {
@@ -577,7 +686,8 @@ namespace MeltPoolDG::Multiphase
                                         multiphase_scratch_data.scratch_data.get_min_cell_size(),
                                         m_dot_evap,
                                         delta_T,
-                                        laser_heat_source);
+                                        laser_heat_source,
+                                        delta_p);
 
                                     flux_liquid -= viscous_interface_flux_liquid;
                                     // opposite normal direction for phase 2
@@ -639,7 +749,8 @@ namespace MeltPoolDG::Multiphase
                                     DiffusiveKernel(multiphase_scratch_data.material_gas),
                                     multiphase_scratch_data,
                                     m_dot_evap,
-                                    delta_T);
+                                    delta_T,
+                                    delta_p);
 
                                 eval_point_interface_liquid.submit_gradient(
                                   -numerical_flux_gradient_liquid, q);

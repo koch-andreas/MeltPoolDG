@@ -137,6 +137,29 @@ namespace MeltPoolDG::CompressibleFlow
             get_boundary_value(boundary_id, BoundaryType::inflow, q_point, i + component_offset);
         grad_w_p = grad_w_m;
       }
+    else if (boundary_type == BoundaryType::subsonic_outflow_fixed_pressure and
+             material.eos_type == EquationOfState::weakly_compressible)
+      {
+        // weakly compressible fluid: the pressure only depends on the density (the inner energy
+        // is decoupled), i.e., the density is prescribed (Dirichlet) by the given pressure; the
+        // velocity and the specific total energy (temperature) of the interior state are kept
+        // (homogeneous Neumann)
+        const unsigned int            component_offset = is_gas_phase ? 0 : 1;
+        const VectorizedArray<number> pressure         = get_boundary_value(
+          boundary_id, BoundaryType::subsonic_outflow_fixed_pressure, q_point, component_offset);
+
+        const auto                   &eos = material.eos_data.weakly_compressible;
+        const VectorizedArray<number> density =
+          eos.reference_state_density +
+          (pressure - eos.reference_state_pressure) /
+            (eos.reference_state_sound_speed * eos.reference_state_sound_speed);
+
+        const VectorizedArray<number> density_ratio = density / w_m[0];
+        for (unsigned int i = 0; i < dim + 2; ++i)
+          w_p[i] = w_m[i] * density_ratio;
+        grad_w_p    = -grad_w_m;
+        grad_w_p[0] = grad_w_m[0];
+      }
     else if (boundary_type == BoundaryType::subsonic_outflow_fixed_pressure)
       {
         // homogeneous Neumann

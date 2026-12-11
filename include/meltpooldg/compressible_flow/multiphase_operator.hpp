@@ -4,9 +4,9 @@
 
 #include <meltpooldg/compressible_flow/convective_kernels.hpp>
 #include <meltpooldg/compressible_flow/data_types.hpp>
+#include <meltpooldg/compressible_flow/interface_velocity_data.hpp>
 #include <meltpooldg/compressible_flow/kernels.hpp>
 #include <meltpooldg/compressible_flow/multiphase_band_solver.hpp>
-#include <meltpooldg/compressible_flow/multiphase_level_set_advection.hpp>
 #include <meltpooldg/cut/util.hpp>
 #include <meltpooldg/flow/darcy_damping_model.hpp>
 #include <meltpooldg/phase_change/evaporation_model_knight.hpp>
@@ -227,6 +227,16 @@ namespace MeltPoolDG::Multiphase
       std::shared_ptr<CompressibleFlow::ExternalFlowForce<dim, number>> external_force);
 
     /**
+     * @brief Normal velocity of the phase interface at the interface quadrature points of the
+     * locally owned cells, computed by the interface flux in the last call of create_rhs().
+     */
+    const InterfaceVelocityData<dim, number> &
+    get_interface_velocity_data() const
+    {
+      return interface_velocity_data;
+    }
+
+    /**
      * @brief Evaluates the face-based ghost penalty stabilization at quadrature point @p q.
      *
      * Penalizes jumps of the solution and its normal derivatives across a ghost-penalty face.
@@ -355,8 +365,9 @@ namespace MeltPoolDG::Multiphase
     /// Current time
     mutable number current_time = 0.;
 
-    /// Object for the analytical advection of the level set field for 1D simulations
-    mutable LevelSetAdvection<dim, number> level_set_advection_operator;
+    /// Normal velocity of the phase interface at the interface quadrature points, computed by the
+    /// interface flux in the last call of create_rhs()
+    mutable InterfaceVelocityData<dim, number> interface_velocity_data;
 
     /// Pointer to the object for the evaluation of the Knight evaporation model
     std::unique_ptr<Evaporation::EvaporationModelKnight<number>> evaporation_model_knight;

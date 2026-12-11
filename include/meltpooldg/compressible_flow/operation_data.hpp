@@ -189,11 +189,17 @@ namespace MeltPoolDG::CompressibleFlow
               TimeIntegration::TimeIntegratorSchemes::not_initialized)
             time_integrator.integrator_type =
               TimeIntegration::TimeIntegratorSchemes::explicit_euler;
-          AssertThrow(
-            time_integrator.integrator_type ==
-              TimeIntegration::TimeIntegratorSchemes::explicit_euler,
-            dealii::ExcMessage(
-              "The cut compressible flow solver only supports explicit Euler time integration."));
+          AssertThrow(time_integrator.integrator_type ==
+                          TimeIntegration::TimeIntegratorSchemes::explicit_euler or
+                        time_integrator.integrator_type ==
+                          TimeIntegration::TimeIntegratorSchemes::SSP_RK_stage_2_order_2 or
+                        time_integrator.integrator_type ==
+                          TimeIntegration::TimeIntegratorSchemes::SSP_RK_stage_3_order_3,
+                      dealii::ExcMessage(
+                        "The cut compressible flow solver only supports the time "
+                        "integration schemes 'explicit_euler', 'SSP_RK_stage_2_order_2' "
+                        "and 'SSP_RK_stage_3_order_3' (the latter two only for two-phase "
+                        "flow)."));
         }
 
       // Synchronize verbosity with base verbosity if not set explicitly.
@@ -226,6 +232,10 @@ namespace MeltPoolDG::CompressibleFlow
     /// integration)
     bool use_band_solver = false;
 
+    /// Number of 1D Gauss points in addition to the default number fe_degree + 1, used for the
+    /// generation of the quadrature rules on intersected cells, intersected faces and the interface
+    unsigned int n_additional_quadrature_points = 0;
+
     /**
      * @brief Add cut parameters in the parameter handler.
      *
@@ -249,6 +259,15 @@ namespace MeltPoolDG::CompressibleFlow
           "element mass matrices for all cells away from the interface exactly and solving only the "
           "band of intersected cells and their ghost-penalty neighbors with a linear solver.",
           dealii::Patterns::Bool());
+        prm.add_parameter(
+          "additional quadrature points",
+          n_additional_quadrature_points,
+          "Number of 1D Gauss points in addition to the default number (fe degree + 1) used for "
+          "the generation of the quadrature rules on intersected cells, intersected faces and the "
+          "interface. The quadrature rules are not exact for curved interfaces, such that, e.g., a "
+          "constant pressure field is not in exact equilibrium. Each additional point reduces this "
+          "error considerably.",
+          dealii::Patterns::Integer(0));
       }
       prm.leave_subsection();
     }

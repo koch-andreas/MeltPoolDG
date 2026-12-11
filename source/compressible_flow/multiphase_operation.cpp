@@ -88,6 +88,9 @@ namespace MeltPoolDG::Multiphase
     // is enabled for cutDG
     multiphase_scratch_data.solution_history.resize(1);
 
+    // the level-set dof index is needed by the operator for evaluating the interface curvature
+    multiphase_scratch_data.level_set_dof_idx = level_set_dof_idx;
+
     // old and new mesh classifier for representing the interface topologies in two subsequent time
     // levels
     mesh_classifier = std::make_shared<dealii::NonMatching::MeshClassifier<dim>>(
@@ -167,6 +170,13 @@ namespace MeltPoolDG::Multiphase
   {
     AssertDimension(body_force_in->n_components, dim);
     multiphase_scratch_data.body_force = std::move(body_force_in);
+  }
+
+  template <int dim, typename number>
+  void
+  CompressibleMultiphaseOperation<dim, number>::set_curvature(const VectorType &curvature_in)
+  {
+    multiphase_scratch_data.curvature = &curvature_in;
   }
 
   template <int dim, typename number>
@@ -308,6 +318,9 @@ namespace MeltPoolDG::Multiphase
 
     preconditioner.reinit();
     preconditioner_update_flag = true;
+
+    // the band data refers to the cell batches and DoF indices of the old matrix-free object
+    band_solver.reinit();
   }
 
   template <int dim, typename number>
@@ -364,17 +377,16 @@ namespace MeltPoolDG::Multiphase
 
     std::visit(
       [&](auto &op) {
-        op.set_current_time(current_time);
+        // forward Euler stage dst = src + time_step * L(src), where L is the spatial operator
+        // with the mass matrix inverted (dst may be src)
+        const auto euler_stage = [&](const number time, const VectorType &src, VectorType &dst) {
+          op.set_current_time(time);
+          op.create_rhs(time, time_step, rhs, src);
+          if (&dst != &src)
+            dst = src; // initial guess
 
-        // compute rhs
-        op.create_rhs(current_time,
-                      time_step,
-                      rhs,
-                      multiphase_scratch_data.solution_history.get_current_solution());
+          unsigned int iter = 0;
 
-        unsigned int iter = 0;
-
-        {
           ScopedName         scope_solve_system("compressible_multiphase::solve_system");
           TimerOutput::Scope t(multiphase_scratch_data.scratch_data.get_timer(),
                                scope_solve_system);
@@ -386,7 +398,7 @@ namespace MeltPoolDG::Multiphase
 
               iter = band_solver.solve(
                 op,
-                multiphase_scratch_data.solution_history.get_current_solution(),
+                dst,
                 rhs,
                 multiphase_scratch_data.flow_data.time_integrator.linear_solver_data,
                 "compressible_multiphase_operation");
@@ -395,19 +407,49 @@ namespace MeltPoolDG::Multiphase
             {
               iter = LinearSolver::solve<VectorType>(
                 op,
-                multiphase_scratch_data.solution_history.get_current_solution(),
+                dst,
                 rhs,
                 multiphase_scratch_data.flow_data.time_integrator.linear_solver_data,
                 preconditioner,
                 "compressible_multiphase_operation");
             }
-        }
 
-        Journal::print_line(multiphase_scratch_data.scratch_data.get_pcout(2),
-                            "Linear solver iterations: " + std::to_string(iter),
-                            "linear solve");
+          Journal::print_line(multiphase_scratch_data.scratch_data.get_pcout(2),
+                              "Linear solver iterations: " + std::to_string(iter),
+                              "linear solve");
 
-        IterationMonitor<number>::add_linear_iterations(ScopedName("linear_solve"), iter);
+          IterationMonitor<number>::add_linear_iterations(ScopedName("linear_solve"), iter);
+        };
+
+        // strong-stability-preserving Runge-Kutta methods in the Shu-Osher form as convex
+        // combinations of forward Euler stages; the interface position (cut geometry, level set,
+        // curvature) is frozen during the time step
+        auto &solution = multiphase_scratch_data.solution_history.get_current_solution();
+        switch (multiphase_scratch_data.flow_data.time_integrator.integrator_type)
+          {
+            case TimeIntegration::TimeIntegratorSchemes::explicit_euler:
+              euler_stage(current_time, solution, solution);
+              break;
+              case TimeIntegration::TimeIntegratorSchemes::SSP_RK_stage_2_order_2: {
+                const VectorType solution_old = solution;
+                euler_stage(current_time, solution, solution);
+                euler_stage(current_time + time_step, solution, solution);
+                solution.sadd(0.5, 0.5, solution_old);
+                break;
+              }
+              case TimeIntegration::TimeIntegratorSchemes::SSP_RK_stage_3_order_3: {
+                const VectorType solution_old = solution;
+                euler_stage(current_time, solution, solution);
+                euler_stage(current_time + time_step, solution, solution);
+                solution.sadd(0.25, 0.75, solution_old);
+                euler_stage(current_time + 0.5 * time_step, solution, solution);
+                solution.sadd(2. / 3., 1. / 3., solution_old);
+                break;
+              }
+            default:
+              AssertThrow(false, ExcNotImplemented());
+          }
+        op.set_current_time(current_time);
       },
       cmp_operator);
 
@@ -577,6 +619,10 @@ namespace MeltPoolDG::Multiphase
 
     // reinit the preconditioner's data structures
     preconditioner.reinit();
+
+    // the band data refers to the cell batches and DoF indices of the old matrix-free object and
+    // the band itself changes with the cell categories; it is rebuilt in the next solve
+    band_solver.reinit();
   }
 
   template <int dim, typename number>
@@ -701,16 +747,17 @@ namespace MeltPoolDG::Multiphase
 
     level_set.update_ghost_values();
 
-    CutUtil::compute_intersected_quadrature(mapping_info_cells,
-                                            mapping_info_surface,
-                                            multiphase_scratch_data.scratch_data.get_dof_handler(
-                                              level_set_dof_idx),
-                                            level_set,
-                                            multiphase_scratch_data.scratch_data.get_matrix_free(),
-                                            multiphase_scratch_data.flow_data.fe.degree,
-                                            true /*two_phase*/,
-                                            true /*is_dg*/,
-                                            mapping_info_faces);
+    CutUtil::compute_intersected_quadrature(
+      mapping_info_cells,
+      mapping_info_surface,
+      multiphase_scratch_data.scratch_data.get_dof_handler(level_set_dof_idx),
+      level_set,
+      multiphase_scratch_data.scratch_data.get_matrix_free(),
+      multiphase_scratch_data.flow_data.fe.degree,
+      true /*two_phase*/,
+      true /*is_dg*/,
+      mapping_info_faces,
+      multiphase_scratch_data.cut.n_additional_quadrature_points);
   }
 
   template <int dim, typename number>

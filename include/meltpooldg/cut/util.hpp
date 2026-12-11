@@ -191,6 +191,11 @@ namespace MeltPoolDG::CutUtil
    * @param mapping_info_faces Vector of dealii::NonMatching::MappingInfo objects, provides
    * the mapping information computation and mapping data storage of the faces on the
    * inner subdomain and the outer subdomain, respectively.
+   * @param n_additional_q_points_1d Number of 1D Gauss points used for the generation of the
+   * quadrature rules in addition to the default number @p fe_degree + 1. The quadrature rules of
+   * intersected cells, faces and the surface are not exact for curved interfaces, such that, e.g.,
+   * the discrete divergence theorem is only satisfied up to the quadrature error. Increasing the
+   * number of points reduces this error.
    *
    * @note Currently, the @p fe_degree has to be the same for both subdomains in
    * the case of a two-domain problem.
@@ -209,7 +214,8 @@ namespace MeltPoolDG::CutUtil
     const int                                                               fe_degree,
     const bool                                                              is_two_phase,
     const bool                                                              is_dg = false,
-    MappingInfoVectorType<dim, number> mapping_info_faces                         = {});
+    MappingInfoVectorType<dim, number>                                      mapping_info_faces = {},
+    const unsigned int n_additional_q_points_1d                                                = 0);
 
 
 

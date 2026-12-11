@@ -7,6 +7,8 @@
 #include <deal.II/fe/fe.h>
 #include <deal.II/fe/mapping.h>
 
+#include <deal.II/grid/tria.h>
+
 #include <deal.II/hp/fe_collection.h>
 
 #include <deal.II/lac/full_matrix.h>
@@ -213,6 +215,38 @@ namespace MeltPoolDG::LevelSet::NarrowBand
                           const dealii::LinearAlgebra::distributed::Vector<number> &src,
                           const dealii::DoFHandler<dim>                            &dof_handler_dst,
                           dealii::LinearAlgebra::distributed::Vector<number>       &dst);
+
+  /**
+   * @brief Interpolate a field of the narrow band onto a DoFHandler with a continuous FE (e.g.,
+   * FE_Q) on the same triangulation, e.g., the level set or the curvature for a solver, which
+   * needs the field in the whole domain.
+   *
+   * On the locally owned cells with DoFs in @p dof_handler_band, the field is evaluated at the
+   * support points of the FE of @p dof_handler (interpolation; the FEs may differ). DoFs shared by
+   * several of these cells get the average of the values (identical, if the field is continuous
+   * across the faces). The other DoFs get the average of @p outside_value of the adjacent cells.
+   *
+   * @param dof_handler_band (hp-)DoFHandler of @p band_field (FE_Nothing outside the band).
+   * @param band_field Field of the narrow band (ghost values are updated).
+   * @param dof_handler DoFHandler of @p field (one FE with support points).
+   * @param outside_value Value of a cell without DoFs in @p dof_handler_band (e.g., s_K * 3 h_K
+   * for the level set with the sign s_K of the cell).
+   * @param field Interpolated field with the ghost entries of all DoFs of the locally owned cells.
+   * The ghost values are updated.
+   */
+  /// Function of a cell, e.g., the value of a field outside of the narrow band.
+  template <int dim, typename number>
+  using CellFunction =
+    std::function<number(const typename dealii::Triangulation<dim>::active_cell_iterator &)>;
+
+  template <int dim, typename number>
+  void
+  interpolate_to_continuous_field(
+    const dealii::DoFHandler<dim>                            &dof_handler_band,
+    const dealii::LinearAlgebra::distributed::Vector<number> &band_field,
+    const dealii::DoFHandler<dim>                            &dof_handler,
+    const CellFunction<dim, number>                          &outside_value,
+    dealii::LinearAlgebra::distributed::Vector<number>       &field);
 
   /**
    * @brief Compute the eikonal error sqrt(int (|grad phi| - 1)^2 dx / V) of a level-set field
