@@ -143,3 +143,64 @@ namespace
       }
   }
 } // namespace
+
+namespace
+{
+  /**
+   * Pressure ratio p_gas / p_sat of Knight's relations against an independent implementation
+   * (Python port, M1 sizing of the melt-pool study) and its inversion for the Mach number
+   * (closure of the jump conditions by the back pressure).
+   */
+  TEST(EvaporationModelKnight, PressureRatioAndMachNumber)
+  {
+    Evaporation::EvaporationModelKnight<double> model(atmospheric_pressure,
+                                                      boiling_temperature_at_atmospheric_pressure,
+                                                      latent_heat_of_evaporation,
+                                                      specific_gas_constant,
+                                                      specific_heat_ratio_vapor);
+
+    // reference values for a monoatomic vapor
+    const std::array<std::pair<double, double>, 4> reference = {
+      {{0.1, 0.8271}, {0.5, 0.4178}, {0.9, 0.2348}, {1.0, 0.2062}}};
+    for (const auto &[Ma, ratio] : reference)
+      EXPECT_NEAR(model.compute_pressure_ratio(Ma), ratio, 1e-4);
+    EXPECT_NEAR(model.compute_pressure_ratio(0.), 1., 1e-12);
+
+    for (const double T_liquid : {3200., 3500., 4100.})
+      {
+        const double p_sat =
+          atmospheric_pressure *
+          std::exp(-latent_heat_of_evaporation / specific_gas_constant *
+                   (1. / T_liquid - 1. / boiling_temperature_at_atmospheric_pressure));
+        for (const double Ma : {1e-4, 0.01, 0.05, 0.3, 0.5, 0.77, 0.99})
+          {
+            SCOPED_TRACE("T_liquid=" + std::to_string(T_liquid) + ", Ma=" + std::to_string(Ma));
+            const double p_gas = model.compute_pressure_ratio(Ma) * p_sat;
+            EXPECT_NEAR(model.compute_mach_number(T_liquid, p_gas), Ma, 1e-10);
+          }
+        // back pressure above the saturated vapor pressure: no evaporation
+        EXPECT_EQ(model.compute_mach_number(T_liquid, 1.01 * p_sat), 0.);
+        // back pressure below the choking limit: sonic outflow
+        EXPECT_EQ(model.compute_mach_number(T_liquid, 0.1 * p_sat), 1.);
+      }
+
+    // vectorized: same values lane by lane, inactive lanes are zero
+    Evaporation::EvaporationModelKnight<double, dealii::VectorizedArray<double>> model_vec(
+      atmospheric_pressure,
+      boiling_temperature_at_atmospheric_pressure,
+      latent_heat_of_evaporation,
+      specific_gas_constant,
+      specific_heat_ratio_vapor);
+    constexpr unsigned int          n_lanes = dealii::VectorizedArray<double>::size();
+    dealii::VectorizedArray<double> T_liquid, p_gas;
+    for (unsigned int v = 0; v < n_lanes; ++v)
+      {
+        T_liquid[v] = 3200. + 100. * v;
+        p_gas[v]    = 1.e5 * (0.5 + 0.7 * v);
+      }
+    const unsigned int n_active = std::max(1u, n_lanes - 1);
+    const auto         Ma       = model_vec.compute_mach_number(T_liquid, p_gas, n_active);
+    for (unsigned int v = 0; v < n_lanes; ++v)
+      EXPECT_EQ(Ma[v], v < n_active ? model.compute_mach_number(T_liquid[v], p_gas[v]) : 0.);
+  }
+} // namespace

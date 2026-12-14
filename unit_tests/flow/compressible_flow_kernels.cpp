@@ -279,13 +279,10 @@ TEST(CompressibleFlowKernelsTest, HLLP0PenaltyTangentialNoSlip)
   using ValueType           = MeltPoolDG::CompressibleFlow::ConservedVariablesType<dim_2d, double>;
   using GradientType = MeltPoolDG::CompressibleFlow::ConservedVariablesGradientType<dim_2d, double>;
   using FluxType     = MeltPoolDG::CompressibleFlow::FluxType<dim_2d, double>;
-  using StateViewType =
-    MeltPoolDG::CompressibleFlow::DofValueAndGradientStateView<dim_2d,
-                                                               double,
-                                                               const ValueType,
-                                                               const GradientType>;
-  using DiffusiveKernelType = MeltPoolDG::CompressibleFlow::
-    DiffusiveFlux<dim_2d, double, ValueType, GradientType, FluxType>;
+  using StateViewType = MeltPoolDG::CompressibleFlow::
+    DofValueAndGradientStateView<dim_2d, double, const ValueType, const GradientType>;
+  using DiffusiveKernelType =
+    MeltPoolDG::CompressibleFlow::DiffusiveFlux<dim_2d, double, ValueType, GradientType, FluxType>;
 
   const auto create_material = [](const double reference_density, const double viscosity) {
     MeltPoolDG::CompressibleFlow::MaterialPhaseData<double> material;
@@ -304,14 +301,14 @@ TEST(CompressibleFlowKernelsTest, HLLP0PenaltyTangentialNoSlip)
 
   MeltPoolDG::CompressibleFlow::OperationData<double> flow_data;
   flow_data.fe.degree = 1;
-  const MeltPoolDG::Multiphase::PhaseChangeData<double>        phase_change_data;
-  const MeltPoolDG::CompressibleFlow::CutSolverData<double>    cut_data;
-  const MeltPoolDG::Flow::DarcyDampingData<double>             darcy_damping_data;
-  const MeltPoolDG::ScratchData<dim_2d, dim_2d, double>        scratch_data(MPI_COMM_SELF, 0, true);
+  const MeltPoolDG::Multiphase::PhaseChangeData<double>     phase_change_data;
+  const MeltPoolDG::CompressibleFlow::CutSolverData<double> cut_data;
+  const MeltPoolDG::Flow::DarcyDampingData<double>          darcy_damping_data;
+  const MeltPoolDG::ScratchData<dim_2d, dim_2d, double>     scratch_data(MPI_COMM_SELF, 0, true);
   MeltPoolDG::Multiphase::CompressibleFlowPhaseCouplingData<double> coupling_without_penalty;
   coupling_without_penalty.hllp0_and_penalty.penalty_parameter_tangential_velocity_jump = 0.;
-  auto coupling_with_penalty = coupling_without_penalty;
-  constexpr double gamma     = 2.;
+  auto             coupling_with_penalty = coupling_without_penalty;
+  constexpr double gamma                 = 2.;
   coupling_with_penalty.hllp0_and_penalty.penalty_parameter_tangential_velocity_jump = gamma;
 
   const auto create_scratch_data = [&](const auto &coupling_data) {
@@ -348,8 +345,8 @@ TEST(CompressibleFlowKernelsTest, HLLP0PenaltyTangentialNoSlip)
     return state;
   };
 
-  constexpr double cell_size = 0.05;
-  const double     mu_h      = 2. * 10. * 1. / (10. + 1.);
+  constexpr double cell_size        = 0.05;
+  const double     mu_h             = 2. * 10. * 1. / (10. + 1.);
   const double     slip_coefficient = gamma * 4. /*(p + 1)^2*/ * mu_h / cell_size;
 
   // velocities with a normal and a tangential jump; the second case has a normal jump only
@@ -360,8 +357,7 @@ TEST(CompressibleFlowKernelsTest, HLLP0PenaltyTangentialNoSlip)
       const dealii::Tensor<1, dim_2d, VectorizedArrayType> velocity_gas =
         VectorizedArrayType(0.1) * normal + VectorizedArrayType(-0.2) * tangent;
       const dealii::Tensor<1, dim_2d, VectorizedArrayType> velocity_liquid =
-        VectorizedArrayType(0.15) * normal +
-        VectorizedArrayType(-0.2 + tangential_jump) * tangent;
+        VectorizedArrayType(0.15) * normal + VectorizedArrayType(-0.2 + tangential_jump) * tangent;
 
       const ValueType w_liquid = create_state(1000., velocity_liquid);
       const ValueType w_gas    = create_state(100., velocity_gas);
@@ -424,4 +420,289 @@ TEST(CompressibleFlowKernelsTest, HLLP0PenaltyTangentialNoSlip)
                                          VectorizedArrayType::size(),
                                          1e-14);
     }
+}
+
+/**
+ * Evaporation update at the interface with Knight's model: in every lane, the mass flux and the
+ * temperature jump must equal those of the scalar model, evaluated with the liquid temperature of
+ * the lane and the Mach number that belongs to the ratio of the gas pressure at the interface to
+ * the saturated vapor pressure (closure by the back pressure; the gas velocity does not enter).
+ * Inactive lanes get the values of the first lane.
+ */
+TEST(CompressibleFlowKernelsTest, KnightInterfaceUpdate)
+{
+  constexpr int dim_2d      = 2;
+  using VectorizedArrayType = dealii::VectorizedArray<double>;
+  using ValueType           = MeltPoolDG::CompressibleFlow::ConservedVariablesType<dim_2d, double>;
+  using StateViewType = MeltPoolDG::CompressibleFlow::DofStateView<dim_2d, double, const ValueType>;
+  constexpr unsigned int n_lanes = VectorizedArrayType::size();
+
+  // Ti-6Al-4V: weakly compressible liquid, ideal-gas vapor
+  constexpr double                                        R_vapor     = 173.943514644351;
+  constexpr double                                        gamma_vapor = 5. / 3.;
+  MeltPoolDG::CompressibleFlow::MaterialPhaseData<double> material_liquid;
+  material_liquid.eos_type = MeltPoolDG::CompressibleFlow::EquationOfState::weakly_compressible;
+  material_liquid.specific_isochoric_heat                                  = 1118.4;
+  material_liquid.reference_density                                        = 4000.;
+  material_liquid.eos_data.weakly_compressible.reference_state_pressure    = 1.e5;
+  material_liquid.eos_data.weakly_compressible.reference_state_density     = 4000.;
+  material_liquid.eos_data.weakly_compressible.reference_state_sound_speed = 500.;
+  MeltPoolDG::CompressibleFlow::MaterialPhaseData<double> material_gas;
+  material_gas.eos_type                = MeltPoolDG::CompressibleFlow::EquationOfState::ideal_gas;
+  material_gas.gamma                   = gamma_vapor;
+  material_gas.specific_gas_constant   = R_vapor;
+  material_gas.specific_isochoric_heat = R_vapor / (gamma_vapor - 1.);
+  material_gas.reference_density       = 0.3;
+
+  MeltPoolDG::CompressibleFlow::OperationData<double> flow_data;
+  flow_data.fe.degree = 1;
+  const MeltPoolDG::Multiphase::PhaseChangeData<double>     phase_change_data;
+  const MeltPoolDG::CompressibleFlow::CutSolverData<double> cut_data;
+  const MeltPoolDG::Flow::DarcyDampingData<double>          darcy_damping_data;
+  const MeltPoolDG::ScratchData<dim_2d, dim_2d, double>     scratch_data(MPI_COMM_SELF, 0, true);
+  const MeltPoolDG::Multiphase::CompressibleFlowPhaseCouplingData<double> coupling_data;
+  const MeltPoolDG::CompressibleFlow::MultiphaseOperationScratchData<dim_2d, double>
+    multiphase_scratch_data(flow_data,
+                            material_gas,
+                            material_liquid,
+                            phase_change_data,
+                            cut_data,
+                            coupling_data,
+                            darcy_damping_data,
+                            scratch_data,
+                            0,
+                            0);
+
+  constexpr double p_atm = 1.e5, T_boil = 3133., L_v = 8.84e6;
+  MeltPoolDG::Evaporation::EvaporationModelKnight<double, VectorizedArrayType> model_vectorized(
+    p_atm, T_boil, L_v, R_vapor, gamma_vapor);
+  MeltPoolDG::Evaporation::EvaporationModelKnight<double> model_scalar(
+    p_atm, T_boil, L_v, R_vapor, gamma_vapor);
+
+  // interface normal pointing out of the liquid phase and tangent
+  dealii::Tensor<1, dim_2d, VectorizedArrayType> normal, tangent;
+  normal[0]  = 0.6;
+  normal[1]  = 0.8;
+  tangent[0] = -0.8;
+  tangent[1] = 0.6;
+
+  // per lane: liquid temperature and Mach number of the vapor
+  constexpr std::array<double, 8> T_liquid_values = {
+    {3100., 3300., 3500., 3700., 3400., 3900., 3250., 3600.}};
+  constexpr std::array<double, 8> Ma_values = {{0.3, 0.1, 0.5, 1.0, 0.8, 0.95, 0.02, 0.6}};
+
+  for (const unsigned int n_active : {n_lanes, std::max(1u, n_lanes - 1)})
+    {
+      SCOPED_TRACE("active lanes " + std::to_string(n_active));
+
+      ValueType w_liquid, w_gas;
+      // liquid: moving in normal and tangential direction, density 4000.5
+      const double rho_liquid = 4000.5;
+      const auto   vel_liquid =
+        VectorizedArrayType(0.7) * normal + VectorizedArrayType(1.3) * tangent;
+      std::array<double, n_lanes> expected_Ma{};
+      for (unsigned int v = 0; v < n_lanes; ++v)
+        {
+          const double T_l = T_liquid_values[v % 8];
+          w_liquid[0][v]   = rho_liquid;
+          for (unsigned int d = 0; d < dim_2d; ++d)
+            w_liquid[1 + d][v] = rho_liquid * vel_liquid[d][v];
+          w_liquid[dim_2d + 1][v] =
+            rho_liquid * (1118.4 * T_l + 0.5 * (vel_liquid[0][v] * vel_liquid[0][v] +
+                                                vel_liquid[1][v] * vel_liquid[1][v]));
+
+          // gas: pressure p_gas = f(Ma) p_sat(T_l) (or 1.2 p_sat in the first lane: no
+          // evaporation), arbitrary velocity
+          const double p_sat = p_atm * std::exp(-L_v / R_vapor * (1. / T_l - 1. / T_boil));
+          expected_Ma[v]     = v == 0 ? 0. : Ma_values[v % 8];
+          const double p_gas =
+            v == 0 ? 1.2 * p_sat : model_scalar.compute_pressure_ratio(expected_Ma[v]) * p_sat;
+          const double rho_gas = 0.2 + 0.01 * v;
+          const double u_n = 30. * v, u_t = -5.;
+          double       u_sq = 0.;
+          w_gas[0][v]       = rho_gas;
+          for (unsigned int d = 0; d < dim_2d; ++d)
+            {
+              const double u_d = u_n * normal[d][v] + u_t * tangent[d][v];
+              w_gas[1 + d][v]  = rho_gas * u_d;
+              u_sq += u_d * u_d;
+            }
+          w_gas[dim_2d + 1][v] = p_gas / (gamma_vapor - 1.) + 0.5 * rho_gas * u_sq;
+        }
+      // garbage in the inactive lanes
+      for (unsigned int v = n_active; v < n_lanes; ++v)
+        {
+          w_liquid[0][v] = 0.;
+          w_gas[0][v]    = 0.;
+        }
+
+      const StateViewType liquid_state(w_liquid, material_liquid);
+      const StateViewType gas_state(w_gas, material_gas);
+
+      const auto [m_dot, delta_T] = MeltPoolDG::Multiphase::
+        update_evaporative_mass_flux_and_temperature_jump<dim_2d, double, StateViewType>(
+          liquid_state, gas_state, normal, multiphase_scratch_data, &model_vectorized, n_active);
+
+      for (unsigned int v = 0; v < n_lanes; ++v)
+        {
+          const unsigned int lane = v < n_active ? v : 0;
+          SCOPED_TRACE("lane " + std::to_string(v));
+          model_scalar.reinit(T_liquid_values[lane % 8], expected_Ma[lane]);
+          if (expected_Ma[lane] == 0.)
+            {
+              EXPECT_LT(m_dot[v], 1e-3);
+            }
+          const double m_ref = model_scalar.get_evaporative_mass_flux();
+          const double T_ref = model_scalar.get_temperature_jump();
+          EXPECT_NEAR(m_dot[v], m_ref, 1e-9 * std::max(1., std::abs(m_ref)));
+          EXPECT_NEAR(delta_T[v], T_ref, 1e-9 * std::max(1., std::abs(T_ref)));
+          if (T_liquid_values[lane % 8] > T_boil and expected_Ma[lane] > 0.)
+            {
+              EXPECT_GT(m_dot[v], 0.);
+            }
+        }
+    }
+}
+
+/**
+ * Convective interface fluxes for choked evaporation (calculate_convective_interface_flux_choked):
+ * the gas flux is the flux of Knight's state (density, temperature, normal velocity u_I + m_dot /
+ * rho_K relative to the interface, tangential velocity of the liquid); the liquid star state
+ * satisfies the Rankine-Hugoniot conditions across S_l = u_l·n - c_l, the mass flux m_dot relative
+ * to the interface and the jump of the normal momentum flux -delta_p.
+ */
+TEST(CompressibleFlowKernelsTest, ChokedInterfaceState)
+{
+  constexpr int dim_2d      = 2;
+  using VectorizedArrayType = dealii::VectorizedArray<double>;
+  using ValueType           = MeltPoolDG::CompressibleFlow::ConservedVariablesType<dim_2d, double>;
+  using GradientType = MeltPoolDG::CompressibleFlow::ConservedVariablesGradientType<dim_2d, double>;
+  using StateViewType = MeltPoolDG::CompressibleFlow::DofStateView<dim_2d, double, const ValueType>;
+  using ConvectiveKernelType =
+    MeltPoolDG::CompressibleFlow::ConvectiveFlux<dim_2d, double, ValueType, GradientType>;
+
+  // weakly compressible liquid metal
+  MeltPoolDG::CompressibleFlow::MaterialPhaseData<double> material_liquid;
+  material_liquid.eos_type = MeltPoolDG::CompressibleFlow::EquationOfState::weakly_compressible;
+  material_liquid.specific_isochoric_heat                                  = 1118.4;
+  material_liquid.reference_density                                        = 4000.;
+  material_liquid.eos_data.weakly_compressible.reference_state_pressure    = 1.e5;
+  material_liquid.eos_data.weakly_compressible.reference_state_density     = 4000.;
+  material_liquid.eos_data.weakly_compressible.reference_state_sound_speed = 500.;
+
+  // monoatomic ideal-gas vapor
+  MeltPoolDG::CompressibleFlow::MaterialPhaseData<double> material_gas;
+  material_gas.gamma                 = 5. / 3.;
+  material_gas.specific_gas_constant = 173.94;
+  material_gas.reference_density     = 1.;
+
+  // moving liquid at 3500 K, slightly compressed
+  const dealii::Tensor<1, dim_2d, double> velocity_liquid({0.3, -0.1});
+  ValueType                               w_liquid;
+  const double                            rho_liquid = 4000.2;
+  w_liquid[0]                                        = rho_liquid;
+  for (unsigned int d = 0; d < dim_2d; ++d)
+    w_liquid[1 + d] = rho_liquid * velocity_liquid[d];
+  w_liquid[dim_2d + 1] =
+    rho_liquid * (1118.4 * 3500. + 0.5 * velocity_liquid * velocity_liquid);
+  const StateViewType liquid_state(w_liquid, material_liquid);
+
+  dealii::Tensor<1, dim_2d, VectorizedArrayType> normal;
+  normal[0] = 0.6;
+  normal[1] = 0.8;
+  dealii::Tensor<1, dim_2d, VectorizedArrayType> tangent;
+  tangent[0] = -0.8;
+  tangent[1] = 0.6;
+
+  const VectorizedArrayType m_dot   = 600.;
+  const VectorizedArrayType rho_K   = 0.35;
+  const VectorizedArrayType T_K     = 2300.;
+  const VectorizedArrayType delta_p = -150.;
+
+  const auto [flux_liquid, flux_gas, u_I, w_knight] =
+    MeltPoolDG::Multiphase::calculate_convective_interface_flux_choked<dim_2d,
+                                                                       double,
+                                                                       ValueType,
+                                                                       GradientType,
+                                                                       StateViewType>(
+      liquid_state,
+      normal,
+      ConvectiveKernelType(material_liquid),
+      ConvectiveKernelType(material_gas),
+      material_gas,
+      material_gas.specific_gas_constant,
+      m_dot,
+      rho_K,
+      T_K,
+      delta_p);
+
+  ValueType F_l, F_g;
+  for (unsigned int c = 0; c < dim_2d + 2; ++c)
+    {
+      F_l[c] = flux_liquid[c] * normal;
+      F_g[c] = flux_gas[c] * normal;
+    }
+  const auto normal_momentum = [&](const ValueType &F) {
+    VectorizedArrayType result = 0.;
+    for (unsigned int d = 0; d < dim_2d; ++d)
+      result += F[1 + d] * normal[d];
+    return result;
+  };
+  const auto tangential_momentum = [&](const ValueType &F) {
+    VectorizedArrayType result = 0.;
+    for (unsigned int d = 0; d < dim_2d; ++d)
+      result += F[1 + d] * tangent[d];
+    return result;
+  };
+
+  // gas: Knight state with the mass flux m_dot relative to the interface
+  const VectorizedArrayType u_K = u_I + m_dot / rho_K;
+  const VectorizedArrayType p_K = rho_K * 173.94 * T_K;
+  {
+    SCOPED_TRACE("Gas flux");
+    MeltPoolDG::TestUtils::expect_near(w_knight[0], rho_K, VectorizedArrayType::size(), 1e-14);
+    MeltPoolDG::TestUtils::expect_near(F_g[0] - rho_K * u_I,
+                                       m_dot,
+                                       VectorizedArrayType::size(),
+                                       1e-9);
+    MeltPoolDG::TestUtils::expect_near(normal_momentum(F_g),
+                                       rho_K * u_K * u_K + p_K,
+                                       VectorizedArrayType::size(),
+                                       1e-8);
+    // tangential velocity of the liquid
+    MeltPoolDG::TestUtils::expect_near(tangential_momentum(F_g) / F_g[0],
+                                       VectorizedArrayType(velocity_liquid *
+                                                           dealii::Tensor<1, dim_2d, double>(
+                                                             {-0.8, 0.6})),
+                                       VectorizedArrayType::size(),
+                                       1e-12);
+    const VectorizedArrayType v_t = velocity_liquid * dealii::Tensor<1, dim_2d, double>({-0.8, 0.6});
+    const VectorizedArrayType E_K =
+      p_K / (5. / 3. - 1.) + 0.5 * rho_K * (u_K * u_K + v_t * v_t);
+    MeltPoolDG::TestUtils::expect_near(F_g[dim_2d + 1],
+                                       (E_K + p_K) * u_K,
+                                       VectorizedArrayType::size(),
+                                       1e-6);
+  }
+
+  // liquid: star state from the mass flux, F_l[0] = rho* u*, rho* (u* - u_I) = m_dot
+  {
+    SCOPED_TRACE("Liquid flux");
+    const VectorizedArrayType rho_star = (F_l[0] - m_dot) / u_I;
+    const VectorizedArrayType u_star   = F_l[0] / rho_star;
+    const double              u_n      = velocity_liquid * dealii::Tensor<1, dim_2d, double>({0.6, 0.8});
+    const double              S        = u_n - liquid_state.speed_of_sound()[0];
+
+    // Rankine-Hugoniot condition for the mass across S
+    MeltPoolDG::TestUtils::expect_near(rho_star * (u_star - S),
+                                       VectorizedArrayType(rho_liquid * (u_n - S)),
+                                       VectorizedArrayType::size(),
+                                       1e-6);
+    // jump of the normal momentum flux relative to the interface: -delta_p
+    const VectorizedArrayType Pi_l = normal_momentum(F_l) - u_I * rho_star * u_star;
+    const VectorizedArrayType Pi_g = normal_momentum(F_g) - u_I * rho_K * u_K;
+    MeltPoolDG::TestUtils::expect_near(Pi_l - Pi_g, -delta_p, VectorizedArrayType::size(), 1e-6);
+    // the liquid is pushed into the metal by the recoil pressure of the vapor jet
+    EXPECT_LT(u_I[0], u_n);
+  }
 }

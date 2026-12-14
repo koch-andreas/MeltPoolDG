@@ -119,7 +119,21 @@ namespace MeltPoolDG::Multiphase
     update(const InterfaceVelocityData<dim, number> &data, const MPI_Comm mpi_comm);
 
     /**
-     * @brief Number of samples (of all processes).
+     * @brief Declare the plane $x_d = c$ with the direction @p direction $d$ and the coordinate
+     * @p coordinate $c$ a symmetry plane of the flow, e.g. the symmetry plane of a half domain.
+     *
+     * In update(), the samples closer to the plane than the support radius are mirrored at the
+     * plane (point, normal and velocity), so that the fit near the plane is not one-sided and the
+     * extended velocity is symmetric, i.e. its component normal to the plane vanishes on the
+     * plane. With several planes, the mirrored samples are mirrored at the following planes, too
+     * (corners of a quarter domain).
+     */
+    void
+    add_symmetry_plane(const unsigned int direction, const double coordinate);
+
+    /**
+     * @brief Number of samples (of all processes, including the mirrored samples, see
+     * add_symmetry_plane()).
      */
     unsigned int
     n_samples() const;
@@ -186,6 +200,9 @@ namespace MeltPoolDG::Multiphase
     const double       support_radius;
     const unsigned int fit_degree;
     const bool         normal_component_only;
+
+    /// Symmetry planes (direction, coordinate), see add_symmetry_plane().
+    std::vector<std::pair<unsigned int, double>> symmetry_planes;
 
     std::vector<dealii::Point<dim>>     points;
     std::vector<dealii::Tensor<1, dim>> normals;

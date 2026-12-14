@@ -183,8 +183,28 @@ namespace MeltPoolDG::CompressibleFlow
         const VectorizedArray<number> inner_energy =
           state_view.inner_energy_from_pressure(pressure);
 
-        w_p[dim + 1]      = inner_energy + p_dyn;
+        // supersonic outflow (u.n >= c): all characteristics leave the domain, i.e., no boundary
+        // value may be prescribed; the interior state is kept (prescribing the pressure there,
+        // e.g. for a supersonic vapour jet, leads to negative pressures at the boundary)
+        auto rho_u_dot_n = w_m[1] * normal[0];
+        for (unsigned int d = 1; d < dim; ++d)
+          rho_u_dot_n += w_m[1 + d] * normal[d];
+        StateView                     interior_view(w_m, material);
+        const VectorizedArray<number> speed_of_sound = interior_view.speed_of_sound();
+
+        w_p[dim + 1] = compare_and_apply_mask<SIMDComparison::greater_than_or_equal>(
+          rho_u_dot_n, w_m[0] * speed_of_sound, w_m[dim + 1], inner_energy + p_dyn);
         grad_w_p[dim + 1] = grad_w_m[dim + 1];
+
+        // backflow (u.n < 0): the boundary acts as a slip wall (mirrored normal momentum, interior
+        // energy), since the interior density and velocity with the prescribed pressure would
+        // let cold, dense gas pile up at the boundary (e.g. in the return flow next to a jet)
+        for (unsigned int d = 0; d < dim; ++d)
+          w_p[d + 1] = compare_and_apply_mask<SIMDComparison::less_than>(
+            rho_u_dot_n, VectorizedArray<number>(0.), w_m[d + 1] - 2. * rho_u_dot_n * normal[d],
+            w_p[d + 1]);
+        w_p[dim + 1] = compare_and_apply_mask<SIMDComparison::less_than>(
+          rho_u_dot_n, VectorizedArray<number>(0.), w_m[dim + 1], w_p[dim + 1]);
       }
     else if (boundary_type == BoundaryType::subsonic_outflow_fixed_energy)
       {

@@ -418,6 +418,10 @@ namespace MeltPoolDG::Multiphase
     /// the preconditioner
     unsigned int n_steps_performed = 0;
 
+    /// Evaporated mass (time integral of the evaporation rate), accumulated for a Gaussian laser
+    /// heat source
+    number evaporated_mass = 0.;
+
     /// Cached cell weights for the repartitioning of the triangulation; created at the first
     /// call of repartition()
     std::unique_ptr<CutUtil::PartitionWeights<dim>> partition_weights;
@@ -476,6 +480,20 @@ namespace MeltPoolDG::Multiphase
      */
     std::pair<number, number>
     compute_minimum_density() const;
+
+    /**
+     * @brief Integral of the total energy over both phases (all processes).
+     */
+    number
+    compute_total_energy() const;
+
+    /**
+     * @brief Positivity limiter for the gas phase, see
+     * PhaseCouplingData::gas_positivity_limiter_pressure_floor. Returns the number of limited
+     * cells (all processes).
+     */
+    unsigned int
+    limit_gas_positivity(VectorType &solution) const;
 
     /**
      * @brief Compute the quadrature rules for intersected elements, intersected faces and phase

@@ -63,8 +63,8 @@ namespace MeltPoolDG::Multiphase
       const DofValueAndGradientStateView                                  &liquid_state,
       const DofValueAndGradientStateView                                  &gas_state,
       const CompressibleFlow::MultiphaseOperationScratchData<dim, number> &multiphase_scratch_data,
-      const number                                                        &m_dot_evap,
-      const number                                                        &laser_heat_source)
+      const dealii::VectorizedArray<number>                               &m_dot_evap,
+      const dealii::VectorizedArray<number>                               &laser_heat_source)
   {
     AssertThrow(dim == 1,
                 dealii::ExcNotImplemented(
@@ -301,7 +301,7 @@ namespace MeltPoolDG::Multiphase
         const dealii::Tensor<1, dim, dealii::VectorizedArray<number>> &normal,
         const ConvectiveKernel                                        &convective_kernel_liquid,
         const ConvectiveKernel                                        &convective_kernel_gas,
-        const number                                                  &m_dot_evap,
+        const dealii::VectorizedArray<number>                         &m_dot_evap,
         const dealii::VectorizedArray<number>                         &delta_p)
   {
     // Note: Variables, that are relevant for both the liquid and the gas phase, are considered as
@@ -496,6 +496,141 @@ namespace MeltPoolDG::Multiphase
     return {flux[liquid], flux[gas], normal_velocity_interface};
   }
 
+  /**
+   * @brief Convective interface fluxes for choked evaporation: the gas state at the interface is
+   * the vapor state of Knight's relations at the outer edge of the Knudsen layer.
+   *
+   * At the Mach number 1 (choked evaporation), all characteristics of the gas leave the interface
+   * into the gas phase, i.e. the interface is a sonic inflow boundary of the gas and its state is
+   * prescribed completely by Knight's relations: density @p rho_knight, temperature
+   * @p T_knight (pressure p_K = rho_K R T_K of the ideal gas), normal velocity relative to the
+   * interface w_K = m_dot / rho_K (so that the mass flux into the gas is exactly @p m_dot_evap)
+   * and the tangential velocity of the liquid. The gas flux is the physical flux of this state
+   * U_K in the laboratory frame.
+   *
+   * The liquid side is the Riemann problem of the liquid state against U_K with one wave of the
+   * speed S_l = u_l·n - c_l and the jump conditions at the interface
+   *   rho*_l (u*_l - u_I) = m_dot,
+   *   p*_l + m_dot u*_l = p_K + m_dot u_K - delta_p   (u_K = u_I + w_K),
+   * where delta_p = p_gas - p_liquid is the pressure jump due to the surface tension (see
+   * calculate_convective_interface_flux_HLLP0()). With the Rankine-Hugoniot conditions across
+   * S_l (m_hat = rho_l (u_l·n - S_l), I_hat = m_hat u_l·n + p_l), this gives
+   *   u*_l = (I_hat - p_K + delta_p - m_dot w_K - m_dot^2 S_l / m_hat) /
+   *          (m_hat - m_dot^2 / m_hat),
+   * p*_l = I_hat - m_hat u*_l, rho*_l = m_hat / (u*_l - S_l) and u_I = u*_l - m_dot / rho*_l.
+   *
+   * @param liquid_state State view for the liquid phase at the interface quadrature point.
+   * @param normal Interface normal vector, pointing out of the liquid phase.
+   * @param convective_kernel_liquid Convective flux kernel of the liquid phase.
+   * @param convective_kernel_gas Convective flux kernel of the gas phase.
+   * @param material_gas Material of the gas phase (equation of state).
+   * @param specific_gas_constant Specific gas constant of the vapor (SI: J/(kg K)).
+   * @param m_dot_evap Evaporative mass flux (SI: kg/(m^2 s)), positive.
+   * @param rho_knight Vapor density of Knight's relations (SI: kg/m^3).
+   * @param T_knight Vapor temperature of Knight's relations (SI: K).
+   * @param delta_p Pressure jump due to the surface tension, p_gas - p_liquid (SI: Pa).
+   *
+   * @return Tuple of the convective flux tensors of the liquid and the gas phase (as for
+   * calculate_convective_interface_flux_HLLP0()), the normal interface velocity and the gas state
+   * U_K at the interface.
+   */
+  template <int dim,
+            typename number,
+            typename ConservedVariablesType,
+            typename ConservedVariablesGradType,
+            typename DofStateView,
+            typename Material,
+            CompressibleFlow::IsFluxKernel<ConservedVariablesType, ConservedVariablesGradType>
+              ConvectiveKernel>
+  inline DEAL_II_ALWAYS_INLINE //
+    std::tuple<ConservedVariablesGradType,
+               ConservedVariablesGradType,
+               dealii::VectorizedArray<number>,
+               ConservedVariablesType>
+    calculate_convective_interface_flux_choked(
+      const DofStateView                                            &liquid_state,
+      const dealii::Tensor<1, dim, dealii::VectorizedArray<number>> &normal,
+      const ConvectiveKernel                                        &convective_kernel_liquid,
+      const ConvectiveKernel                                        &convective_kernel_gas,
+      const Material                                                &material_gas,
+      const number                                                   specific_gas_constant,
+      const dealii::VectorizedArray<number>                         &m_dot_evap,
+      const dealii::VectorizedArray<number>                         &rho_knight,
+      const dealii::VectorizedArray<number>                         &T_knight,
+      const dealii::VectorizedArray<number>                         &delta_p)
+  {
+    using VectorizedArrayType = dealii::VectorizedArray<number>;
+    using Idx                 = std::conditional_t<
+      dim == 1,
+      CompressibleFlow::Idx1D,
+      std::conditional_t<dim == 2,
+                         CompressibleFlow::Idx2D,
+                         std::conditional_t<dim == 3, CompressibleFlow::Idx3D, void>>>;
+
+    // liquid state
+    const auto                vel   = liquid_state.velocity();
+    const VectorizedArrayType rho   = liquid_state.density();
+    const VectorizedArrayType p     = liquid_state.pressure();
+    const VectorizedArrayType vel_n = vel * normal;
+    const VectorizedArrayType E_n =
+      liquid_state.total_energy() / rho - 0.5 * (vel * vel - vel_n * vel_n);
+    const dealii::Tensor<1, dim, VectorizedArrayType> vel_t = vel - vel_n * normal;
+
+    const VectorizedArrayType S     = vel_n - liquid_state.speed_of_sound();
+    const VectorizedArrayType m_hat = rho * (vel_n - S);
+    const VectorizedArrayType I_hat = m_hat * vel_n + p;
+    const VectorizedArrayType E_hat = m_hat * E_n + p * vel_n;
+
+    // Knight state: pressure and normal velocity relative to the interface
+    const VectorizedArrayType p_knight = rho_knight * specific_gas_constant * T_knight;
+    const VectorizedArrayType w_knight = m_dot_evap / rho_knight;
+
+    // star state of the liquid
+    const VectorizedArrayType m_dot_2_over_m_hat = m_dot_evap * m_dot_evap / m_hat;
+    const VectorizedArrayType vel_n_star =
+      (I_hat - p_knight + delta_p - m_dot_evap * w_knight - m_dot_2_over_m_hat * S) /
+      (m_hat - m_dot_2_over_m_hat);
+    const VectorizedArrayType p_star   = I_hat - m_hat * vel_n_star;
+    const VectorizedArrayType rho_star = m_hat / (vel_n_star - S);
+    const VectorizedArrayType u_I      = vel_n_star - m_dot_evap / rho_star;
+
+    ConservedVariablesType u_star;
+    u_star[Idx::density] = rho_star;
+    const dealii::Tensor<1, dim, VectorizedArrayType> vel_star = vel_n_star * normal + vel_t;
+    for (unsigned int d = 0; d < dim; ++d)
+      u_star[1 + d] = rho_star * vel_star[d];
+    u_star[Idx::energy] = (E_hat - p_star * vel_n_star) / (vel_n_star - S) -
+                          0.5 * rho_star * vel_n_star * vel_n_star +
+                          0.5 * rho_star * (vel_star * vel_star);
+
+    // flux of the liquid: HLL-type flux with the star state for S <= 0
+    ConservedVariablesGradType flux_liquid = convective_kernel_liquid.flux(liquid_state.value());
+    const VectorizedArrayType  zero_vec    = 0.;
+    const VectorizedArrayType  one_vec     = 1.;
+    flux_liquid +=
+      dyadic_product(S * (u_star - liquid_state.value()), normal) *
+      dealii::compare_and_apply_mask<dealii::SIMDComparison::greater_than>(S,
+                                                                            zero_vec,
+                                                                            zero_vec,
+                                                                            one_vec);
+
+    // gas state: Knight state with the tangential velocity of the liquid
+    ConservedVariablesType u_knight;
+    u_knight[Idx::density]                                  = rho_knight;
+    const dealii::Tensor<1, dim, VectorizedArrayType> vel_k = (u_I + w_knight) * normal + vel_t;
+    for (unsigned int d = 0; d < dim; ++d)
+      u_knight[1 + d] = rho_knight * vel_k[d];
+    u_knight[Idx::energy] = 0.;
+    {
+      const ConservedVariablesType &u_knight_const = u_knight;
+      const DofStateView            knight_view(u_knight_const, material_gas);
+      u_knight[Idx::energy] =
+        knight_view.inner_energy_from_pressure(p_knight) + 0.5 * rho_knight * (vel_k * vel_k);
+    }
+
+    return {flux_liquid, convective_kernel_gas.flux(u_knight), u_I, u_knight};
+  }
+
   ///////////////////////////////////////////////////////////////////////////////////////////
   ///                     SIPG functions for method "HLLP and SIPG"                       ///
   ///////////////////////////////////////////////////////////////////////////////////////////
@@ -534,8 +669,8 @@ namespace MeltPoolDG::Multiphase
       const DofStateView                                                  &liquid_cons_view,
       const DofStateView                                                  &gas_cons_view,
       const CompressibleFlow::MultiphaseOperationScratchData<dim, number> &multiphase_scratch_data,
-      const number                                                        &m_dot_evap,
-      const number                                                        &delta_T,
+      const dealii::VectorizedArray<number>                               &m_dot_evap,
+      const dealii::VectorizedArray<number>                               &delta_T,
       const dealii::VectorizedArray<number>                               &delta_p)
   {
     ConservedVariablesType liquid_prim_data;
@@ -638,9 +773,9 @@ namespace MeltPoolDG::Multiphase
       const DiffusiveKernel                                         &diffusive_kernel_gas,
       const CompressibleFlow::MultiphaseOperationScratchData<dim, number> &multiphase_scratch_data,
       const number                                                        &cell_size,
-      const number                                                        &m_dot_evap,
-      const number                                                        &delta_T,
-      const number                                                        &laser_heat_source,
+      const dealii::VectorizedArray<number>                               &m_dot_evap,
+      const dealii::VectorizedArray<number>                               &delta_T,
+      const dealii::VectorizedArray<number>                               &laser_heat_source,
       const dealii::VectorizedArray<number>                               &delta_p)
   {
     // enumeration for conserved variables component indices
@@ -782,8 +917,8 @@ namespace MeltPoolDG::Multiphase
       const DiffusiveKernel                                         &diffusive_kernel_liquid,
       const DiffusiveKernel                                         &diffusive_kernel_gas,
       const CompressibleFlow::MultiphaseOperationScratchData<dim, number> &multiphase_scratch_data,
-      const number                                                        &m_dot_evap,
-      const number                                                        &delta_T,
+      const dealii::VectorizedArray<number>                               &m_dot_evap,
+      const dealii::VectorizedArray<number>                               &delta_T,
       const dealii::VectorizedArray<number>                               &delta_p)
   {
     const auto J_Dir_cons =
@@ -877,9 +1012,9 @@ namespace MeltPoolDG::Multiphase
       const DiffusiveKernel                                         &diffusive_kernel_gas,
       const CompressibleFlow::MultiphaseOperationScratchData<dim, number> &multiphase_scratch_data,
       const number                                                        &cell_size,
-      const number                                                        &m_dot_evap,
-      const number                                                        &delta_T,
-      const number                                                        &laser_heat_source)
+      const dealii::VectorizedArray<number>                               &m_dot_evap,
+      const dealii::VectorizedArray<number>                               &delta_T,
+      const dealii::VectorizedArray<number>                               &laser_heat_source)
   {
     // enumeration for conserved variables component indices
     using Idx = std::conditional_t<
@@ -931,8 +1066,8 @@ namespace MeltPoolDG::Multiphase
         const number degree = multiphase_scratch_data.flow_data.fe.degree;
 
         const number slip_penalty_parameter =
-          penalty_data.penalty_parameter_tangential_velocity_jump * (degree + 1.) *
-          (degree + 1.) * mu_harmonic / cell_size;
+          penalty_data.penalty_parameter_tangential_velocity_jump * (degree + 1.) * (degree + 1.) *
+          mu_harmonic / cell_size;
 
         const dealii::Tensor<1, dim, dealii::VectorizedArray<number>> jump_vel =
           vel_liquid - vel_gas;
@@ -953,10 +1088,18 @@ namespace MeltPoolDG::Multiphase
         penalty_term[Idx::energy] = slip_penalty_parameter * (jump_vel_t * ave_vel);
       }
 
-    penalty_term[Idx::energy] +=
-      penalty_data.penalty_parameter_temperature_jump *
-      (liquid_state.thermal_conductivity() + gas_state.thermal_conductivity()) / (2. * cell_size) *
-      ((liquid_state.temperature() - gas_state.temperature()) - delta_T);
+    {
+      const auto k_liquid = liquid_state.thermal_conductivity();
+      const auto k_gas    = gas_state.thermal_conductivity();
+      // penalty parameter × mean conductivity / h
+      const auto k_mean =
+        penalty_data.harmonic_mean_temperature_jump_penalty ?
+          ((k_liquid + k_gas > 0.) ? 2. * k_liquid * k_gas / (k_liquid + k_gas) : 0. * k_liquid) :
+          0.5 * (k_liquid + k_gas);
+      penalty_term[Idx::energy] +=
+        penalty_data.penalty_parameter_temperature_jump * k_mean / cell_size *
+        ((liquid_state.temperature() - gas_state.temperature()) - delta_T);
+    }
 
     const ConservedVariablesType weighted_viscous_flux =
       UtilityFunctions::calculate_arithmetic_phase_weighted_average(
@@ -972,6 +1115,60 @@ namespace MeltPoolDG::Multiphase
       -J_Rob * visc_ave_weight_phase_gas + weighted_viscous_flux - penalty_term;
 
     return {total_viscous_flux_liquid, total_viscous_flux_gas};
+  }
+
+  /**
+   * @brief Evaluate the absorbed laser heat flux at interface quadrature points.
+   *
+   * Profile "uniform": @p laser_power_density everywhere. Profile "Gauss":
+   * q = q0 exp(-2 s^2 / r^2) max(0, -n·d) with the distance s of the point to the beam axis
+   * (through the given position along the normalized direction d), the beam radius r and the
+   * normal n pointing out of the liquid.
+   *
+   * @param phase_coupling_data Collection of parameters specific for phase coupling.
+   * @param laser_power_density Current (ramped) uniform flux or peak intensity q0 (SI: W/m^2).
+   * @param point Interface quadrature points.
+   * @param normal Normal vectors pointing out of the liquid at the quadrature points.
+   *
+   * @return Absorbed heat flux at the quadrature points (SI: W/m^2).
+   */
+  template <int dim, typename number>
+  inline DEAL_II_ALWAYS_INLINE //
+    dealii::VectorizedArray<number>
+    evaluate_laser_heat_source(
+      const CompressibleFlowPhaseCouplingData<number>               &phase_coupling_data,
+      const number                                                  &laser_power_density,
+      const dealii::Point<dim, dealii::VectorizedArray<number>>     &point,
+      const dealii::Tensor<1, dim, dealii::VectorizedArray<number>> &normal)
+  {
+    using VectorizedArrayType = dealii::VectorizedArray<number>;
+    const auto &laser         = phase_coupling_data.laser_heat_source;
+
+    if (laser.profile == LaserHeatSourceProfile::uniform)
+      return VectorizedArrayType(laser_power_density);
+
+    // beam axis: position x0 and normalized direction d
+    dealii::Tensor<1, dim, number> direction;
+    for (unsigned int d = 0; d < dim and d < laser.direction.size(); ++d)
+      direction[d] = laser.direction[d];
+    AssertThrow(direction.norm() > 0.,
+                dealii::ExcMessage("The direction of the laser beam must not be zero."));
+    direction /= direction.norm();
+
+    dealii::Tensor<1, dim, VectorizedArrayType> distance;
+    for (unsigned int d = 0; d < dim; ++d)
+      distance[d] = point[d] - (d < laser.position.size() ? laser.position[d] : 0.);
+
+    // squared distance to the beam axis
+    const VectorizedArrayType along_axis = distance * direction;
+    const VectorizedArrayType distance_squared =
+      std::max(distance * distance - along_axis * along_axis, VectorizedArrayType(0.));
+
+    // projection factor of the beam onto the interface (only the side facing the beam)
+    const VectorizedArrayType cosine = std::max(-(normal * direction), VectorizedArrayType(0.));
+
+    return laser_power_density *
+           std::exp(-2. * distance_squared / (laser.radius * laser.radius)) * cosine;
   }
 
   /**
@@ -1003,6 +1200,13 @@ namespace MeltPoolDG::Multiphase
   /**
    * @brief Compute the current evaporative mass flux and temperature jump across the interface.
    *
+   * For Knight's model, the Mach number of the vapor at the outer edge of the Knudsen layer is
+   * determined by the back pressure: Knight's relations give the ratio of the gas pressure at the
+   * interface to the saturated vapor pressure at the liquid temperature as a function of the Mach
+   * number, which is inverted (EvaporationModelKnight::compute_mach_number()). Closing the
+   * relations with the Mach number of the discrete gas velocity instead has the fixed point
+   * Ma = 0 (no mass flux, hence no vapor velocity), from which evaporation does not start.
+   *
    * @param liquid_state State view for liquid phase at quadrature point on the (unfitted)
    * interface.
    * @param gas_state State view for gas phase at quadrature point on the (unfitted)
@@ -1011,6 +1215,8 @@ namespace MeltPoolDG::Multiphase
    * @param multiphase_scratch_data Collection of parameters required by the compressible multiphase
    * Navier-Stokes operator.
    * @param evaporation_model_knight Applied evaporation model.
+   * @param n_active_lanes Number of active lanes of the quadrature point batch. Inactive lanes get
+   * the values of the first lane.
    *
    * @return Tuple, containing the current values of the evaporative mass flux and the interface
    * temperature jump (T^l - T^g).
@@ -1019,29 +1225,35 @@ namespace MeltPoolDG::Multiphase
             typename number,
             typename DofStateView>
   inline DEAL_II_ALWAYS_INLINE //
-    std::tuple<number, number>
+    std::tuple<dealii::VectorizedArray<number>, dealii::VectorizedArray<number>>
     update_evaporative_mass_flux_and_temperature_jump(
       const DofStateView                                                  &liquid_state,
       const DofStateView                                                  &gas_state,
       const dealii::Tensor<1, dim, dealii::VectorizedArray<number>>       &normal,
       const CompressibleFlow::MultiphaseOperationScratchData<dim, number> &multiphase_scratch_data,
-      Evaporation::EvaporationModelKnight<number> *evaporation_model_knight = nullptr)
+      Evaporation::EvaporationModelKnight<number, dealii::VectorizedArray<number>>
+                        *evaporation_model_knight = nullptr,
+      const unsigned int n_active_lanes           = dealii::VectorizedArray<number>::size())
   {
-    number m_dot_evap = 0.;
-    number delta_T    = 0.;
+    dealii::VectorizedArray<number> m_dot_evap = 0.;
+    dealii::VectorizedArray<number> delta_T    = 0.;
 
     if (evaporation_model_knight)
       {
-        const dealii::VectorizedArray<number> T_liquid = liquid_state.temperature();
+        dealii::VectorizedArray<number> T_liquid = liquid_state.temperature();
+        dealii::VectorizedArray<number> p_gas    = gas_state.pressure();
 
-        const dealii::VectorizedArray<number> vel_n_gas = gas_state.velocity() * normal;
+        // fill inactive lanes with valid values
+        for (unsigned int v = n_active_lanes; v < dealii::VectorizedArray<number>::size(); ++v)
+          {
+            T_liquid[v] = T_liquid[0];
+            p_gas[v]    = p_gas[0];
+          }
 
-        const dealii::VectorizedArray<number> speed_of_sound_g = gas_state.temperature();
+        const dealii::VectorizedArray<number> Ma_g =
+          evaporation_model_knight->compute_mach_number(T_liquid, p_gas);
 
-        const dealii::VectorizedArray<number> Ma_g = vel_n_gas / speed_of_sound_g;
-
-        // TODO: evaluate vectorized array for dim>1!
-        evaporation_model_knight->reinit(T_liquid[0], Ma_g[0]);
+        evaporation_model_knight->reinit(T_liquid, Ma_g, n_active_lanes);
         m_dot_evap = evaporation_model_knight->get_evaporative_mass_flux();
         delta_T    = evaporation_model_knight->get_temperature_jump();
       }

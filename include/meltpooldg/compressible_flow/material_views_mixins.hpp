@@ -83,6 +83,24 @@ namespace MeltPoolDG::CompressibleFlow
       return this->material().eos_data.weakly_compressible.reference_state_sound_speed;
     }
 
+    decltype(auto)
+    latent_heat_of_fusion() const
+    {
+      return this->material().eos_data.weakly_compressible.latent_heat_of_fusion;
+    }
+
+    decltype(auto)
+    solidus_temperature() const
+    {
+      return this->material().eos_data.weakly_compressible.solidus_temperature;
+    }
+
+    decltype(auto)
+    liquidus_temperature() const
+    {
+      return this->material().eos_data.weakly_compressible.liquidus_temperature;
+    }
+
   private:
     decltype(auto)
     material() const

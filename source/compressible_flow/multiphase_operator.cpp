@@ -54,17 +54,21 @@ namespace MeltPoolDG::Multiphase
     const number q_gas =
       2. * g.dynamic_viscosity + g.thermal_conductivity / (g.specific_isobaric_heat / g.gamma);
 
-    visc_ave_weight_phase_liquid = q_liquid / (q_liquid + q_gas);
-    visc_ave_weight_phase_gas    = 1. - visc_ave_weight_phase_liquid;
+    visc_ave_weight_phase_liquid =
+      multiphase_scratch_data.phase_coupling.one_sided_interface_flux_weights ?
+        1. :
+        q_liquid / (q_liquid + q_gas);
+    visc_ave_weight_phase_gas = 1. - visc_ave_weight_phase_liquid;
 
     if (multiphase_scratch_data.phase_coupling.evaporation_model == EvaporationModelType::Knight)
       {
-        evaporation_model_knight = std::make_unique<Evaporation::EvaporationModelKnight<number>>(
-          pc_lg.reference_pressure,
-          pc_lg.boiling_temperature,
-          pc_lg.latent_heat_of_vaporization,
-          g.specific_gas_constant,
-          g.gamma);
+        evaporation_model_knight =
+          std::make_unique<Evaporation::EvaporationModelKnight<number, VectorizedArray<number>>>(
+            pc_lg.reference_pressure,
+            pc_lg.boiling_temperature,
+            pc_lg.latent_heat_of_vaporization,
+            g.specific_gas_constant,
+            g.gamma);
       }
     else
       AssertThrow(multiphase_scratch_data.phase_coupling.evaporation_model ==
@@ -172,6 +176,10 @@ namespace MeltPoolDG::Multiphase
     inv_time_step = 1. / time_step_in;
     time_step     = time_step_in;
 
+    // reset the absorbed laser power (accumulated in the interface integrals)
+    absorbed_laser_power = 0.;
+    evaporation_rate     = 0.;
+
     // reset values for interface velocity
     interface_velocity_data.clear();
 
@@ -271,11 +279,25 @@ namespace MeltPoolDG::Multiphase
 
               using Idx = CompressibleFlow::ConservedVariableIndex<dim>;
 
+              // The explicit source K u is stable only for dt |K| / rho < 2 (forward Euler); in
+              // the solid, |K| = C / b gives dt |K| / rho >> 1. With the implicit formulation,
+              // the coefficient is limited to K >= -rho / dt: where dt |K| / rho <= 1 (resolved
+              // damping, e.g. the mushy zone) the source is unchanged and keeps the order of the
+              // time integrator; in the stiff range each forward Euler stage multiplies u by
+              // 1 + dt K / rho in [0, 1], i.e., it stays stable and monotone (SSP), and the
+              // velocity decays within a few time steps instead of the (unresolved) time scale
+              // rho / |K|.
+              VectorizedArray<number> damping_coefficient = darcy_damping_coefficient;
+              if (multiphase_scratch_data.darcy_damping.formulation ==
+                  DarcyDampingFormulation::implicit_formulation)
+                damping_coefficient =
+                  std::max(damping_coefficient, -liquid_state.density() * inv_time_step);
+
               // contribution to momentum equation
               for (unsigned int i = 0; i < dim; ++i)
-                darcy_damping[Idx::momentum + i] = darcy_damping_coefficient * velocity[i];
+                darcy_damping[Idx::momentum + i] = damping_coefficient * velocity[i];
 
-              // contribution to energy equation
+              // contribution to energy equation (work of the damping force)
               darcy_damping[Idx::energy] = 0.0;
               for (unsigned int i = 0; i < dim; ++i)
                 darcy_damping[Idx::energy] += darcy_damping[Idx::momentum + i] * velocity[i];
@@ -381,10 +403,38 @@ namespace MeltPoolDG::Multiphase
                 curvature_dof_values.reinit(fe_level_set.n_dofs_per_cell());
               }
 
-            // update current laser heat source
-            const number laser_heat_source =
+            // update current laser power density (uniform flux or peak intensity, with ramp)
+            const number laser_power_density =
               update_laser_heat_source<number>(multiphase_scratch_data.phase_coupling,
                                                current_time);
+
+            // absorbed laser heat flux at the interface quadrature points q; its integral over the
+            // interface is accumulated as the absorbed laser power
+            const auto evaluate_laser = [&](const unsigned int q, const auto &normal) {
+              const VectorizedArray<number> laser_heat_source =
+                evaluate_laser_heat_source<dim, number>(
+                  multiphase_scratch_data.phase_coupling,
+                  laser_power_density,
+                  eval_point_interface_liquid.quadrature_point(q),
+                  normal);
+              const auto JxW = eval_point_interface_liquid.JxW(q);
+              for (unsigned int v = 0;
+                   v < eval_point_interface_liquid.n_active_entries_per_quadrature_batch(q);
+                   ++v)
+                absorbed_laser_power += laser_heat_source[v] * JxW[v];
+              return laser_heat_source;
+            };
+
+            // the integral of the evaporative mass flux over the interface is accumulated as the
+            // evaporation rate
+            const auto accumulate_evaporation = [&](const unsigned int             q,
+                                                    const VectorizedArray<number> &m_dot) {
+              const auto JxW = eval_point_interface_liquid.JxW(q);
+              for (unsigned int v = 0;
+                   v < eval_point_interface_liquid.n_active_entries_per_quadrature_batch(q);
+                   ++v)
+                evaporation_rate += m_dot[v] * JxW[v];
+            };
 
             for (unsigned int cell_batch = cell_range.first; cell_batch < cell_range.second;
                  ++cell_batch)
@@ -499,6 +549,9 @@ namespace MeltPoolDG::Multiphase
                             // Outwards pointing normal vector with respect to the liquid domain
                             const auto normal = -eval_point_interface_liquid.normal_vector(q);
 
+                            const VectorizedArray<number> laser_heat_source =
+                              evaluate_laser(q, normal);
+
                             DofStateView liquid_state(w_liquid,
                                                       multiphase_scratch_data.material_liquid);
                             DofStateView gas_state(w_gas, multiphase_scratch_data.material_gas);
@@ -516,7 +569,9 @@ namespace MeltPoolDG::Multiphase
                                 gas_state,
                                 normal,
                                 multiphase_scratch_data,
-                                evaporation_model_knight.get());
+                                evaporation_model_knight.get(),
+                                eval_point_interface_gas.n_active_entries_per_quadrature_batch(q));
+                            accumulate_evaporation(q, m_dot_evap);
 
                             const auto [flux_liquid, flux_gas] =
                               calculate_convective_and_viscous_interface_flux_penalty<
@@ -579,14 +634,15 @@ namespace MeltPoolDG::Multiphase
                             // a positive level-set for the liquid phase.)
                             const auto normal = -eval_point_interface_liquid.normal_vector(q);
 
+                            const VectorizedArray<number> laser_heat_source =
+                              evaluate_laser(q, normal);
+
                             DofStateView liquid_state(w_liquid,
                                                       multiphase_scratch_data.material_liquid);
                             DofStateView gas_state(w_gas, multiphase_scratch_data.material_gas);
 
                             DofValueAndGradientStateView liquid_value_and_gradient_state(
                               w_liquid, grad_w_liquid, multiphase_scratch_data.material_liquid);
-                            DofValueAndGradientStateView gas_value_and_gradient_state(
-                              w_gas, grad_w_gas, multiphase_scratch_data.material_gas);
 
                             const auto [m_dot_evap, delta_T] =
                               update_evaporative_mass_flux_and_temperature_jump<dim,
@@ -596,7 +652,9 @@ namespace MeltPoolDG::Multiphase
                                 gas_state,
                                 normal,
                                 multiphase_scratch_data,
-                                evaporation_model_knight.get());
+                                evaporation_model_knight.get(),
+                                eval_point_interface_gas.n_active_entries_per_quadrature_batch(q));
+                            accumulate_evaporation(q, m_dot_evap);
 
                             // pressure jump due to surface tension: p_gas - p_liquid = -sigma *
                             // kappa (the curvature kappa is positive for a convex liquid phase)
@@ -604,9 +662,7 @@ namespace MeltPoolDG::Multiphase
                             if (curvature_eval)
                               delta_p = -surface_tension_coefficient * curvature_eval->get_value(q);
 
-                            const auto [riemann_flux_liquid,
-                                        riemann_flux_gas,
-                                        velocity_interface_vec] =
+                            auto [riemann_flux_liquid, riemann_flux_gas, velocity_interface_vec] =
                               calculate_convective_interface_flux_HLLP0<dim,
                                                                         number,
                                                                         ConservedVariablesType,
@@ -620,6 +676,79 @@ namespace MeltPoolDG::Multiphase
                                 m_dot_evap,
                                 delta_p);
 
+                            // gas state at the interface: the discrete gas state, or Knight's
+                            // vapor state for choked evaporation (see
+                            // calculate_convective_interface_flux_choked())
+                            ConservedVariablesType w_gas_trace = w_gas;
+                            if (evaporation_model_knight and
+                                multiphase_scratch_data.phase_coupling.hllp0_and_penalty
+                                  .choked_interface_state)
+                              {
+                                const VectorizedArray<number> Ma =
+                                  evaporation_model_knight->get_mach_number();
+                                VectorizedArray<number> choked = 0.;
+                                bool                    any_choked = false;
+                                for (unsigned int v = 0;
+                                     v <
+                                     eval_point_interface_gas.n_active_entries_per_quadrature_batch(
+                                       q);
+                                     ++v)
+                                  if (Ma[v] >= 1. - 1e-12 and m_dot_evap[v] > 0.)
+                                    {
+                                      choked[v]  = 1.;
+                                      any_choked = true;
+                                    }
+
+                                if (any_choked)
+                                  {
+                                    const auto [flux_liquid_choked,
+                                                flux_gas_choked,
+                                                velocity_interface_choked,
+                                                w_knight] =
+                                      calculate_convective_interface_flux_choked<
+                                        dim,
+                                        number,
+                                        ConservedVariablesType,
+                                        ConservedVariablesGradType,
+                                        DofStateView>(
+                                        liquid_state,
+                                        normal,
+                                        ConvectiveKernel(multiphase_scratch_data.material_liquid),
+                                        ConvectiveKernel(multiphase_scratch_data.material_gas),
+                                        multiphase_scratch_data.material_gas,
+                                        multiphase_scratch_data.material_gas.specific_gas_constant,
+                                        m_dot_evap,
+                                        evaporation_model_knight->get_gas_density(),
+                                        evaporation_model_knight->get_gas_temperature(),
+                                        delta_p);
+
+                                    const VectorizedArray<number> half = 0.5;
+                                    const auto select = [&](const VectorizedArray<number> &a,
+                                                            const VectorizedArray<number> &b) {
+                                      return compare_and_apply_mask<SIMDComparison::greater_than>(
+                                        choked, half, a, b);
+                                    };
+                                    for (unsigned int c = 0; c < dim + 2; ++c)
+                                      {
+                                        for (unsigned int d = 0; d < dim; ++d)
+                                          {
+                                            riemann_flux_liquid[c][d] =
+                                              select(flux_liquid_choked[c][d],
+                                                     riemann_flux_liquid[c][d]);
+                                            riemann_flux_gas[c][d] =
+                                              select(flux_gas_choked[c][d], riemann_flux_gas[c][d]);
+                                          }
+                                        w_gas_trace[c] = select(w_knight[c], w_gas[c]);
+                                      }
+                                    velocity_interface_vec =
+                                      select(velocity_interface_choked, velocity_interface_vec);
+                                  }
+                              }
+                            DofStateView gas_trace_state(w_gas_trace,
+                                                         multiphase_scratch_data.material_gas);
+                            DofValueAndGradientStateView gas_value_and_gradient_state(
+                              w_gas_trace, grad_w_gas, multiphase_scratch_data.material_gas);
+
                             ConservedVariablesType flux_liquid =
                               contract_tensor_with_vector(riemann_flux_liquid, normal);
                             ConservedVariablesType flux_gas =
@@ -631,9 +760,13 @@ namespace MeltPoolDG::Multiphase
                             {
                               const auto point = eval_point_interface_gas.quadrature_point(q);
                               const auto JxW   = eval_point_interface_gas.JxW(q);
-                              // tangential velocity: mean of the velocities of both phases
+                              // tangential velocity: mean of the velocities of both phases or
+                              // the liquid velocity
                               const auto velocity_mean =
-                                0.5 * (liquid_state.velocity() + gas_state.velocity());
+                                multiphase_scratch_data.phase_coupling
+                                      .level_set_tangential_velocity == "liquid" ?
+                                  liquid_state.velocity() :
+                                  0.5 * (liquid_state.velocity() + gas_trace_state.velocity());
                               for (unsigned int v = 0;
                                    v <
                                    eval_point_interface_gas.n_active_entries_per_quadrature_batch(
@@ -911,13 +1044,14 @@ namespace MeltPoolDG::Multiphase
               eval_point_p.evaluate_in_face(&eval_p_int.get_scratch_data().begin()[0][lane],
                                             eval_flags);
 
-              // factor 0.5 for interior face
+              // factor 0.5 for interior face; the penalty of the face of this lane is used at all
+              // (vectorized) quadrature points
               const dealii::VectorizedArray<number> interior_penalty_parameter =
                 is_viscous ? 0.5 * material.dynamic_viscosity / material.reference_density *
                                std::max(eval_m_int.read_cell_data(
-                                          multiphase_scratch_data.interior_penalty_parameter),
+                                          multiphase_scratch_data.interior_penalty_parameter)[lane],
                                         eval_p_int.read_cell_data(
-                                          multiphase_scratch_data.interior_penalty_parameter)) :
+                                          multiphase_scratch_data.interior_penalty_parameter)[lane]) :
                              0.;
 
               for (const unsigned int q : eval_point_m.quadrature_point_indices())
@@ -1171,6 +1305,10 @@ namespace MeltPoolDG::Multiphase
                                               auto              &material) {
         FacePointEval eval_point_m(*mapping_info_faces[mapping_idx], fe_point_temp);
 
+        const auto integration_flags =
+          EvaluationFlags::values |
+          (is_viscous ? EvaluationFlags::gradients : EvaluationFlags::nothing);
+
         for (unsigned int face = face_range.first; face < face_range.second; ++face)
           {
             eval_m_int.reinit(face);
@@ -1192,9 +1330,13 @@ namespace MeltPoolDG::Multiphase
                 eval_point_m.evaluate_in_face(&eval_m_int.get_scratch_data().begin()[0][lane],
                                               EvaluationFlags::values | EvaluationFlags::gradients);
 
+                // same scaling as for the faces of uncut cells; the penalty of the face of this
+                // lane is used at all (vectorized) quadrature points
                 const dealii::VectorizedArray<number> interior_penalty_parameter =
                   is_viscous ?
-                    eval_m_int.read_cell_data(multiphase_scratch_data.interior_penalty_parameter) :
+                    material.dynamic_viscosity / material.reference_density *
+                      eval_m_int.read_cell_data(
+                        multiphase_scratch_data.interior_penalty_parameter)[lane] :
                     0.;
 
                 for (const unsigned int q : eval_point_m.quadrature_point_indices())
@@ -1248,14 +1390,13 @@ namespace MeltPoolDG::Multiphase
                     eval_point_m.submit_value(flux_m, q);
                   }
 
+                // gradients are only submitted for the viscous flux; otherwise the evaluated
+                // solution gradients would be integrated
                 eval_point_m.integrate_in_face(&eval_m_int.get_scratch_data().begin()[0][lane],
-                                               dealii::EvaluationFlags::values |
-                                                 dealii::EvaluationFlags::gradients);
+                                               integration_flags);
               }
 
-            eval_m_int.collect_from_face(dealii::EvaluationFlags::values |
-                                           dealii::EvaluationFlags::gradients,
-                                         eval_m_int.begin_dof_values());
+            eval_m_int.collect_from_face(integration_flags, eval_m_int.begin_dof_values());
 
             eval_m_int.distribute_local_to_global(dst);
           }

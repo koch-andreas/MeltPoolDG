@@ -57,6 +57,27 @@ MeltPoolDG::CompressibleFlow::EOSData<number>::add_parameters(dealii::ParameterH
         weakly_compressible.reference_state_sound_speed,
         "Numerical EOS parameter for the sound speed at the reference point required for the weakly compressible EOS. The minimum value is 0.",
         dealii::Patterns::Double(0., std::numeric_limits<number>::max()));
+      prm.add_parameter(
+        "latent heat of fusion",
+        weakly_compressible.latent_heat_of_fusion,
+        "Latent heat of fusion (J/kg) for the weakly compressible EOS. It is released linearly "
+        "between the solidus and liquidus temperature (mushy zone), i.e., the specific inner "
+        "energy is e = c_v T + L_m f_l(T) with the liquid fraction f_l. A value of 0 gives "
+        "e = c_v T.",
+        dealii::Patterns::Double(0., std::numeric_limits<number>::max()));
+      prm.add_parameter(
+        "solidus temperature",
+        weakly_compressible.solidus_temperature,
+        "Solidus temperature for the latent heat of fusion of the weakly compressible EOS. "
+        "Required if the latent heat of fusion is > 0.",
+        dealii::Patterns::Double(0., std::numeric_limits<number>::max()));
+      prm.add_parameter(
+        "liquidus temperature",
+        weakly_compressible.liquidus_temperature,
+        "Liquidus temperature for the latent heat of fusion of the weakly compressible EOS. "
+        "Required if the latent heat of fusion is > 0; must be larger than the solidus "
+        "temperature.",
+        dealii::Patterns::Double(0., std::numeric_limits<number>::max()));
     }
     prm.leave_subsection();
   }
@@ -80,14 +101,24 @@ MeltPoolDG::CompressibleFlow::EOSData<number>::post(const EquationOfState eos_ty
                   "The parameters stiffening_pressure, covolume and heat_bound are required for "
                   "the Noble-Abel stiffened gas EOS."));
   else if (eos_type == EquationOfState::weakly_compressible)
-    AssertThrow(
-      weakly_compressible.reference_state_pressure != std::numeric_limits<number>::max() and
-        weakly_compressible.reference_state_density != std::numeric_limits<number>::max() and
-        weakly_compressible.reference_state_sound_speed != std::numeric_limits<number>::max() and
-        weakly_compressible.reference_state_sound_speed > 0.,
-      dealii::ExcMessage(
-        "The parameters reference_state_pressure, reference_state_density and reference_state_sound_speed are required for "
-        "the weakly compressible EOS, and the reference_state_sound_speed must be > 0."));
+    {
+      AssertThrow(
+        weakly_compressible.reference_state_pressure != std::numeric_limits<number>::max() and
+          weakly_compressible.reference_state_density != std::numeric_limits<number>::max() and
+          weakly_compressible.reference_state_sound_speed != std::numeric_limits<number>::max() and
+          weakly_compressible.reference_state_sound_speed > 0.,
+        dealii::ExcMessage(
+          "The parameters reference_state_pressure, reference_state_density and reference_state_sound_speed are required for "
+          "the weakly compressible EOS, and the reference_state_sound_speed must be > 0."));
+      if (weakly_compressible.latent_heat_of_fusion > 0.)
+        AssertThrow(
+          weakly_compressible.solidus_temperature != std::numeric_limits<number>::max() and
+            weakly_compressible.liquidus_temperature != std::numeric_limits<number>::max() and
+            weakly_compressible.liquidus_temperature > weakly_compressible.solidus_temperature,
+          dealii::ExcMessage(
+            "The weakly compressible EOS with a latent heat of fusion > 0 requires the solidus "
+            "and liquidus temperature, with liquidus temperature > solidus temperature."));
+    }
 }
 
 template <typename number>

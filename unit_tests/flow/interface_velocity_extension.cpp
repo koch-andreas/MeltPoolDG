@@ -505,4 +505,66 @@ namespace
                      MPI_COMM_WORLD);
     EXPECT_NEAR(extension.value(xs[0], 0), 2. * reference[0][0], 1e-12);
   }
+  TEST(InterfaceVelocityExtension, SymmetryPlane)
+  {
+    // horizontal interface y = 0.3 with a symmetric velocity field (u_x odd and u_y even in x):
+    // the samples of x > 0 and the symmetry plane x = 0 give the same extension as the samples of
+    // both sides
+    const double       h = 0.02;
+    const Tensor<1, 2> normal({0., 1.});
+    const auto         velocity = [](const double x) {
+      return Tensor<1, 2>({std::sin(3. * x), 0.3 + std::cos(5. * x)});
+    };
+    const MPI_Comm mpi_comm = MPI_COMM_WORLD;
+
+    InterfaceVelocityData<2, double> data_half, data_full;
+    unsigned int                     k = 0;
+    for (int i = -20; i < 20; ++i)
+      for (const double xi : {-1. / std::sqrt(3.), 1. / std::sqrt(3.)})
+        {
+          const double   x = (i + 0.5 + 0.5 * xi) * h;
+          const Point<2> point(x, 0.3);
+          const auto     u = velocity(x);
+          if (k % dealii::Utilities::MPI::n_mpi_processes(mpi_comm) ==
+              dealii::Utilities::MPI::this_mpi_process(mpi_comm))
+            {
+              data_full.push_back(point, normal, u * normal, 0.5 * h, u);
+              if (x > 0.)
+                data_half.push_back(point, normal, u * normal, 0.5 * h, u);
+            }
+          ++k;
+        }
+
+    for (const bool normal_component_only : {false, true})
+      {
+        InterfaceVelocityExtension<2> extension_half(2. * h, 2, normal_component_only);
+        InterfaceVelocityExtension<2> extension_full(2. * h, 2, normal_component_only);
+        extension_half.add_symmetry_plane(0, 0.);
+        extension_half.update(data_half, mpi_comm);
+        extension_full.update(data_full, mpi_comm);
+        // the samples closer to the plane than the support radius are mirrored
+        EXPECT_EQ(extension_half.n_samples(), 40u + 4u);
+        EXPECT_EQ(extension_full.n_samples(), 80u);
+
+        for (const double x : {0., 0.003, 0.01, 0.035, 0.1})
+          for (const double d : {-0.7 * h, 0., 1.3 * h})
+            {
+              const Point<2> p(x, 0.3 + d);
+              const auto     u_half = extension_half.velocity(p);
+              const auto     u_full = extension_full.velocity(p);
+              EXPECT_LT((u_half - u_full).norm(), 1e-12);
+              if (x == 0.)
+                {
+                  EXPECT_LT(std::abs(u_half[0]), 1e-14);
+                }
+            }
+      }
+
+    // without the symmetry plane, the one-sided fit at the plane has a horizontal component
+    {
+      InterfaceVelocityExtension<2> extension(2. * h, 2, false);
+      extension.update(data_half, mpi_comm);
+      EXPECT_GT(std::abs(extension.velocity(Point<2>(0., 0.3))[0]), 1e-6);
+    }
+  }
 } // namespace

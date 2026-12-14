@@ -2,6 +2,8 @@
 
 #include <deal.II/base/vectorization.h>
 
+#include <array>
+
 namespace MeltPoolDG::Evaporation
 {
   /**
@@ -62,6 +64,41 @@ namespace MeltPoolDG::Evaporation
            const unsigned int n_active_lanes = dealii::VectorizedArray<number>::size());
 
     /**
+     * @brief Compute the Mach number of the vapor at the outer edge of the Knudsen layer from the
+     * back pressure, i.e., close Knight's jump conditions with the ratio of the gas pressure to the
+     * saturated vapor pressure at the liquid temperature.
+     *
+     * Knight's relations give p_gas / p_sat = f(Ma) (see compute_pressure_ratio()), which
+     * decreases monotonically from f(0) = 1 to f(1) (≈ 0.206 for a monoatomic vapor). The inverse
+     * is computed with an initial guess from a table and Newton iterations. The Mach number is
+     * 0 for p_gas >= p_sat (no evaporation; condensation is not modeled) and 1 (choked flow) for
+     * p_gas / p_sat <= f(1).
+     *
+     * @param T_liquid Current liquid surface temperature.
+     * @param p_gas Current gas pressure at the interface.
+     * @param n_active_lanes Number of active lanes in the VectorizedArray. Inactive lanes are set
+     * to 0.
+     *
+     * @return Mach number of the vapor in [0, 1].
+     */
+    [[nodiscard]] number_2
+    compute_mach_number(
+      const number_2    &T_liquid,
+      const number_2    &p_gas,
+      const unsigned int n_active_lanes = dealii::VectorizedArray<number>::size()) const;
+
+    /**
+     * @brief Ratio p_gas / p_sat = (rho_gas / rho_sat) (T_gas / T_sat) at the outer edge of the
+     * Knudsen layer for the given Mach number of the vapor according to Knight's theory.
+     *
+     * @param Ma_gas Mach number of the vapor (>= 0).
+     *
+     * @return Pressure ratio p_gas / p_sat.
+     */
+    [[nodiscard]] number
+    compute_pressure_ratio(const number Ma_gas) const;
+
+    /**
      * @brief Getter function for the evaporative mass flux.
      *
      * @return Evaporative mass flux.
@@ -81,6 +118,36 @@ namespace MeltPoolDG::Evaporation
     get_temperature_jump() const
     {
       return temperature_jump;
+    }
+
+    /**
+     * @brief Getter function for the Mach number of the vapor (the argument of the last call of
+     * reinit()).
+     */
+    [[nodiscard]] number_2
+    get_mach_number() const
+    {
+      return mach_number;
+    }
+
+    /**
+     * @brief Getter function for the vapor density at the outer edge of the Knudsen layer
+     * (Knight's relations, independent of the boiling threshold).
+     */
+    [[nodiscard]] number_2
+    get_gas_density() const
+    {
+      return gas_density;
+    }
+
+    /**
+     * @brief Getter function for the vapor temperature at the outer edge of the Knudsen layer
+     * (Knight's relations, independent of the boiling threshold).
+     */
+    [[nodiscard]] number_2
+    get_gas_temperature() const
+    {
+      return gas_temperature;
     }
 
   private:
@@ -108,11 +175,26 @@ namespace MeltPoolDG::Evaporation
     /// Precomputed helper variable for the temperature ratio computation
     const number helper_temperature_ratio;
 
+    /// Number of entries of the table of the pressure ratio
+    static constexpr unsigned int n_table_entries = 101;
+
+    /// Pressure ratio p_gas / p_sat at the Mach numbers i / (n_table_entries - 1)
+    std::array<number, n_table_entries> pressure_ratio_table;
+
     /// Evaporative mass flux from Knight's theory
     number_2 evaporative_mass_flux{};
 
     /// Temperature jump from Knight's theory
     number_2 temperature_jump{};
+
+    /// Mach number of the vapor of the last call of reinit()
+    number_2 mach_number{};
+
+    /// Vapor density at the outer edge of the Knudsen layer
+    number_2 gas_density{};
+
+    /// Vapor temperature at the outer edge of the Knudsen layer
+    number_2 gas_temperature{};
 
     /**
      * @brief Calculate the temperature ratio T_gas/T_sat according to Knight's theory.
@@ -121,8 +203,9 @@ namespace MeltPoolDG::Evaporation
      *
      * @return Temperature ratio T_gas/T_sat.
      */
-    number_2
-    compute_temperature_ratio(const number_2 &m_g) const;
+    template <typename T>
+    T
+    compute_temperature_ratio(const T &m_g) const;
 
     /**
      * @brief Calculate the density ratio rho_gas/rho_sat according to Knight's theory.
@@ -134,11 +217,12 @@ namespace MeltPoolDG::Evaporation
      *
      * @return Density ratio rho_gas/rho_sat.
      */
-    number_2
-    compute_density_ratio(const number_2 &T_gas_over_T_sat,
-                          const number_2 &m_g,
-                          const number_2 &exp_m_g_2,
-                          const number_2 &erfc_m_g) const;
+    template <typename T>
+    T
+    compute_density_ratio(const T &T_gas_over_T_sat,
+                          const T &m_g,
+                          const T &exp_m_g_2,
+                          const T &erfc_m_g) const;
 
     /**
      * @brief Calculate the factor beta according to Knight's theory.

@@ -52,6 +52,16 @@ namespace MeltPoolDG::CompressibleFlow
 
       /// Parameter for the sound speed at the reference point
       number reference_state_sound_speed = std::numeric_limits<number>::max();
+
+      /// Latent heat of fusion (SI: J/kg), released linearly between the solidus and liquidus
+      /// temperature (mushy zone): e = c_v T + L_m f_l(T). A value of 0 gives e = c_v T.
+      number latent_heat_of_fusion = 0.0;
+
+      /// Solidus temperature for the latent heat of fusion (SI: K)
+      number solidus_temperature = std::numeric_limits<number>::max();
+
+      /// Liquidus temperature for the latent heat of fusion (SI: K)
+      number liquidus_temperature = std::numeric_limits<number>::max();
     } weakly_compressible;
 
     /**

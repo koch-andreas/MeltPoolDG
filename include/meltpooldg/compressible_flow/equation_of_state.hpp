@@ -11,7 +11,9 @@
 #include <meltpooldg/utilities/concepts.hpp>
 #include <meltpooldg/utilities/dealii_tensor.hpp>
 
+#include <algorithm>
 #include <cmath>
+#include <type_traits>
 #include <utility>
 
 namespace MeltPoolDG::Flow
@@ -172,6 +174,15 @@ namespace MeltPoolDG::Flow
     };
     {
       m.reference_state_pressure()
+    };
+    {
+      m.latent_heat_of_fusion()
+    };
+    {
+      m.solidus_temperature()
+    };
+    {
+      m.liquidus_temperature()
     };
   };
 
@@ -748,8 +759,37 @@ namespace MeltPoolDG::Flow
         (gradient_view.grad_total_energy() -
          value_view.total_energy() / value_view.density() * gradient_view.grad_density());
 
-      return 1. / material_view.specific_isochoric_heat() *
-             (grad_E - matrix_vector_product(gradient_view.grad_velocity(), value_view.velocity()));
+      const auto grad_e =
+        grad_E - matrix_vector_product(gradient_view.grad_velocity(), value_view.velocity());
+
+      using ValueType = std::remove_cvref_t<decltype(value_view.density())>;
+
+      // mushy zone: dT/de = 1 / (c_v + L_m / (T_l - T_s)) between the solidus and liquidus
+      // energy, 1 / c_v outside
+      if (material_view.latent_heat_of_fusion() > 0.)
+        {
+          const auto e = specific_internal_energy(value_view, material_view);
+
+          const ValueType e_s = solidus_inner_energy(material_view);
+          const ValueType e_l = liquidus_inner_energy(material_view);
+
+          const ValueType is_mushy = dealii::compare_and_apply_mask<dealii::SIMDComparison::greater_than>(
+            e,
+            e_s,
+            dealii::compare_and_apply_mask<dealii::SIMDComparison::less_than>(e,
+                                                                            e_l,
+                                                                            ValueType(1.),
+                                                                            ValueType(0.)),
+            ValueType(0.));
+
+          const ValueType dT_de =
+            (1. - is_mushy * (material_view.latent_heat_of_fusion() / (e_l - e_s))) /
+            material_view.specific_isochoric_heat();
+
+          return dT_de * grad_e;
+        }
+
+      return ValueType(1. / material_view.specific_isochoric_heat()) * grad_e;
     }
 
     /**
@@ -786,9 +826,39 @@ namespace MeltPoolDG::Flow
       auto
       temperature(const ValueView &value_view, const MaterialView &material_view)
     {
-      return (value_view.total_energy() / value_view.density() -
-              0.5 * scalar_product(value_view.velocity(), value_view.velocity())) /
-             material_view.specific_isochoric_heat();
+      const auto e = specific_internal_energy(value_view, material_view);
+
+      // mushy zone: invert e = c_v T + L_m f_l(T), with the liquid fraction f_l linear in T
+      // between the solidus and liquidus temperature and hence also linear in e
+      if (material_view.latent_heat_of_fusion() > 0.)
+        return (e - material_view.latent_heat_of_fusion() *
+                      liquid_fraction_from_inner_energy(e, material_view)) /
+               material_view.specific_isochoric_heat();
+
+      return e / material_view.specific_isochoric_heat();
+    }
+
+    /**
+     * Compute the liquid fraction f_l in [0, 1] of the mushy zone for a weakly compressible fluid
+     * with a latent heat of fusion from the given flow state and material properties. Without a
+     * latent heat of fusion, the fluid is considered as liquid (f_l = 1).
+     *
+     * @param value_view View providing access to the flow state.
+     * @param material_view View providing access to the material properties.
+     *
+     * @return Liquid fraction resulting from the given flow state and material properties.
+     */
+    template <EOSIsConservativeValueView ValueView, WeaklyCompressibleIsMaterialView MaterialView>
+    static inline DEAL_II_ALWAYS_INLINE //
+      auto
+      liquid_fraction(const ValueView &value_view, const MaterialView &material_view)
+    {
+      const auto e = specific_internal_energy(value_view, material_view);
+
+      if (material_view.latent_heat_of_fusion() > 0.)
+        return liquid_fraction_from_inner_energy(e, material_view);
+
+      return decltype(e)(1.);
     }
 
     /**
@@ -864,10 +934,63 @@ namespace MeltPoolDG::Flow
       for (unsigned int d = 0; d < dim; ++d)
         conservative_value_view.momentum(d) = density * velocity[d];
 
+      // specific inner energy, including the latent heat of fusion in the mushy zone
+      auto inner_energy = material_view.specific_isochoric_heat() * temperature;
+      if (material_view.latent_heat_of_fusion() > 0.)
+        {
+          using ValueType = std::remove_cvref_t<decltype(inner_energy)>;
+
+          const ValueType liquid_fraction = std::min(
+            ValueType(1.),
+            std::max(ValueType(0.),
+                     (temperature - material_view.solidus_temperature()) /
+                       (material_view.liquidus_temperature() -
+                        material_view.solidus_temperature())));
+          inner_energy += material_view.latent_heat_of_fusion() * liquid_fraction;
+        }
+
       // total energy
       conservative_value_view.total_energy() =
-        density * (material_view.specific_isochoric_heat() * temperature +
-                   0.5 * scalar_product(velocity, velocity));
+        density * (inner_energy + 0.5 * scalar_product(velocity, velocity));
+    }
+
+  private:
+    /**
+     * Specific inner energy at the solidus temperature, e_s = c_v T_s.
+     */
+    template <WeaklyCompressibleIsMaterialView MaterialView>
+    static inline DEAL_II_ALWAYS_INLINE //
+      auto
+      solidus_inner_energy(const MaterialView &material_view)
+    {
+      return material_view.specific_isochoric_heat() * material_view.solidus_temperature();
+    }
+
+    /**
+     * Specific inner energy at the liquidus temperature, e_l = c_v T_l + L_m.
+     */
+    template <WeaklyCompressibleIsMaterialView MaterialView>
+    static inline DEAL_II_ALWAYS_INLINE //
+      auto
+      liquidus_inner_energy(const MaterialView &material_view)
+    {
+      return material_view.specific_isochoric_heat() * material_view.liquidus_temperature() +
+             material_view.latent_heat_of_fusion();
+    }
+
+    /**
+     * Liquid fraction f_l = (e - e_s) / (e_l - e_s), clipped to [0, 1], for a given specific inner
+     * energy e.
+     */
+    template <typename ValueType, WeaklyCompressibleIsMaterialView MaterialView>
+    static inline DEAL_II_ALWAYS_INLINE //
+      ValueType
+      liquid_fraction_from_inner_energy(const ValueType &e, const MaterialView &material_view)
+    {
+      const ValueType e_s = solidus_inner_energy(material_view);
+      const ValueType e_l = liquidus_inner_energy(material_view);
+
+      return std::min(ValueType(1.), std::max(ValueType(0.), (e - e_s) / (e_l - e_s)));
     }
   };
 

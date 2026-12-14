@@ -558,13 +558,15 @@ namespace MeltPoolDG::CompressibleFlow
                                                       (is_viscous ? EvaluationFlags::gradients :
                                                                     EvaluationFlags::nothing));
 
-                // factor 0.5 for interior face
+                // factor 0.5 for interior face; the penalty of the face of this lane is used at
+                // all (vectorized) quadrature points
                 const dealii::VectorizedArray<number> interior_penalty_parameter =
                   is_viscous ?
                     0.5 * flow_scratch_data.material.dynamic_viscosity /
                       flow_scratch_data.material.reference_density *
-                      std::max(phi_m.read_cell_data(flow_scratch_data.interior_penalty_parameter),
-                               phi_p.read_cell_data(flow_scratch_data.interior_penalty_parameter)) :
+                      std::max(
+                        phi_m.read_cell_data(flow_scratch_data.interior_penalty_parameter)[lane],
+                        phi_p.read_cell_data(flow_scratch_data.interior_penalty_parameter)[lane]) :
                     0.;
 
                 for (const unsigned int q : fe_point_eval_minus.quadrature_point_indices())
@@ -653,6 +655,10 @@ namespace MeltPoolDG::CompressibleFlow
         FEFacePointEvaluation<dim + 2, dim, dim, VectorizedArray<number>> fe_point_eval_minus(
           *mapping_info_faces[0], fe_point_temp);
 
+        const auto integration_flags =
+          EvaluationFlags::values |
+          (is_viscous ? EvaluationFlags::gradients : EvaluationFlags::nothing);
+
         for (unsigned int face = face_range.first; face < face_range.second; ++face)
           {
             phi.reinit(face);
@@ -676,11 +682,14 @@ namespace MeltPoolDG::CompressibleFlow
                                                      EvaluationFlags::values |
                                                        EvaluationFlags::gradients);
 
+                // the penalty of the face of this lane is used at all (vectorized) quadrature
+                // points
                 const dealii::VectorizedArray<number> interior_penalty_parameter =
-                  is_viscous ? flow_scratch_data.material.dynamic_viscosity /
-                                 flow_scratch_data.material.reference_density *
-                                 phi.read_cell_data(flow_scratch_data.interior_penalty_parameter) :
-                               0.;
+                  is_viscous ?
+                    flow_scratch_data.material.dynamic_viscosity /
+                      flow_scratch_data.material.reference_density *
+                      phi.read_cell_data(flow_scratch_data.interior_penalty_parameter)[lane] :
+                    0.;
 
                 for (const unsigned int q : fe_point_eval_minus.quadrature_point_indices())
                   {
@@ -693,14 +702,13 @@ namespace MeltPoolDG::CompressibleFlow
                       q);
                   }
 
+                // gradients are only submitted for the viscous flux; otherwise the evaluated
+                // solution gradients would be integrated
                 fe_point_eval_minus.integrate_in_face(&phi.get_scratch_data().begin()[0][lane],
-                                                      dealii::EvaluationFlags::values |
-                                                        dealii::EvaluationFlags::gradients);
+                                                      integration_flags);
               }
 
-            phi.collect_from_face(dealii::EvaluationFlags::values |
-                                    dealii::EvaluationFlags::gradients,
-                                  phi.begin_dof_values());
+            phi.collect_from_face(integration_flags, phi.begin_dof_values());
 
             phi.distribute_local_to_global(dst);
           }

@@ -237,6 +237,26 @@ namespace MeltPoolDG::Multiphase
     }
 
     /**
+     * @brief Absorbed laser power, i.e., integral of the laser heat flux over the locally owned
+     * part of the interface, in the last call of create_rhs() (W, or W/m in 2D).
+     */
+    number
+    get_absorbed_laser_power() const
+    {
+      return absorbed_laser_power;
+    }
+
+    /**
+     * @brief Evaporation rate, i.e., integral of the evaporative mass flux over the locally owned
+     * part of the interface, in the last call of create_rhs() (kg/s, or kg/(s m) in 2D).
+     */
+    number
+    get_evaporation_rate() const
+    {
+      return evaporation_rate;
+    }
+
+    /**
      * @brief Evaluates the face-based ghost penalty stabilization at quadrature point @p q.
      *
      * Penalizes jumps of the solution and its normal derivatives across a ghost-penalty face.
@@ -362,6 +382,14 @@ namespace MeltPoolDG::Multiphase
     /// Inverse time step size
     mutable number inv_time_step = 0.;
 
+    /// Absorbed laser power (integral of the laser heat flux over the locally owned interface) of
+    /// the last call of create_rhs()
+    mutable number absorbed_laser_power = 0.;
+
+    /// Evaporation rate (integral of the evaporative mass flux over the locally owned interface)
+    /// of the last call of create_rhs()
+    mutable number evaporation_rate = 0.;
+
     /// Current time
     mutable number current_time = 0.;
 
@@ -370,7 +398,8 @@ namespace MeltPoolDG::Multiphase
     mutable InterfaceVelocityData<dim, number> interface_velocity_data;
 
     /// Pointer to the object for the evaluation of the Knight evaporation model
-    std::unique_ptr<Evaporation::EvaporationModelKnight<number>> evaporation_model_knight;
+    std::unique_ptr<Evaporation::EvaporationModelKnight<number, dealii::VectorizedArray<number>>>
+      evaporation_model_knight;
 
     /// Darcy damping model for the computation of the damping coefficient
     Flow::DarcyDampingModel<number> darcy_damping_model;

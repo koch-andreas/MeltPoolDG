@@ -1,6 +1,10 @@
 #include <gtest/gtest.h>
 
 #include <deal.II/base/tensor.h>
+#include <deal.II/base/vectorization.h>
+
+#include <algorithm>
+#include <array>
 
 #include <meltpooldg/compressible_flow/equation_of_state.hpp>
 
@@ -324,6 +328,27 @@ namespace
     double rho_0 = 3500.;
     double c_0   = 500.;
     double c_v   = 1000.;
+    double L_m   = 0.;
+    double T_s   = 1878.;
+    double T_l   = 1928.;
+
+    double
+    latent_heat_of_fusion() const
+    {
+      return L_m;
+    }
+
+    double
+    solidus_temperature() const
+    {
+      return T_s;
+    }
+
+    double
+    liquidus_temperature() const
+    {
+      return T_l;
+    }
 
     double
     reference_state_pressure() const
@@ -812,6 +837,221 @@ namespace
     MeltPoolDG::TestUtils::expect_double_eq(conservative.momentum(0), expected[1]);
     MeltPoolDG::TestUtils::expect_double_eq(conservative.momentum(1), expected[2]);
     MeltPoolDG::TestUtils::expect_near(conservative.total_energy(), expected[3], 1.e-14);
+  }
+
+  // Weakly compressible fluid with latent heat of fusion (mushy zone between T_s and T_l)
+
+  WeaklyCompressibleMaterialView
+  mushy_material()
+  {
+    WeaklyCompressibleMaterialView material;
+    material.L_m = 2.86e5;
+    return material;
+  }
+
+  TEST(WeaklyCompressibleEOS, LatentHeatRoundTrip)
+  {
+    const auto material = mushy_material();
+
+    // solid, solidus, mushy zone, liquidus, liquid
+    for (const double T : {1000., 1878., 1880.5, 1903., 1927.9, 1928., 2500.})
+      {
+        PrimitiveVariableView primitive;
+        primitive.T = T;
+
+        WeaklyCompressibleValueView conservative;
+        WeaklyCompressibleEOS::conservative_from_primitive<dim>(conservative, primitive, material);
+
+        // the test value view stores the velocity directly
+        conservative.v = primitive.v;
+
+        const double f_l = std::clamp((T - material.T_s) / (material.T_l - material.T_s), 0., 1.);
+        const double e   = material.c_v * T + material.L_m * f_l;
+
+        MeltPoolDG::TestUtils::expect_near(
+          WeaklyCompressibleEOS::specific_internal_energy(conservative, material), e, 1.e-7);
+        MeltPoolDG::TestUtils::expect_near(WeaklyCompressibleEOS::temperature(conservative,
+                                                                              material),
+                                           T,
+                                           1.e-9);
+        MeltPoolDG::TestUtils::expect_near(WeaklyCompressibleEOS::liquid_fraction(conservative,
+                                                                                  material),
+                                           f_l,
+                                           1.e-12);
+      }
+  }
+
+  TEST(WeaklyCompressibleEOS, LatentHeatZeroIsUnchanged)
+  {
+    // with L_m = 0, the mushy-zone temperatures have no effect
+    auto material = WeaklyCompressibleMaterialView{};
+    material.T_s  = 2000.;
+    material.T_l  = 4000.;
+
+    WeaklyCompressibleValueView value;
+
+    MeltPoolDG::TestUtils::expect_near(WeaklyCompressibleEOS::temperature(value, material),
+                                       2957.0910071428571,
+                                       1.e-14);
+    MeltPoolDG::TestUtils::expect_double_eq(WeaklyCompressibleEOS::liquid_fraction(value,
+                                                                                   material),
+                                            1.);
+  }
+
+  TEST(WeaklyCompressibleEOS, LatentHeatGradientTemperature)
+  {
+    const auto material = mushy_material();
+
+    // symmetric velocity gradient: the test checks the chain rule dT/de, independently of the
+    // index convention of the velocity gradient in the kinetic energy term
+    GradientView gradient;
+    gradient.grad_v[1][0] = gradient.grad_v[0][1];
+    gradient.grad_rho[0]  = 1.24e-2;
+    gradient.grad_rho[1]  = 0.78e-2;
+    gradient.grad_E[0]    = 1.42e7;
+    gradient.grad_E[1]    = -1.27e7;
+
+    // states in the solid, the mushy zone and the liquid
+    for (const double T : {1500., 1903., 2500.})
+      {
+        PrimitiveVariableView primitive;
+        primitive.T = T;
+
+        WeaklyCompressibleValueView value;
+        WeaklyCompressibleEOS::conservative_from_primitive<dim>(value, primitive, material);
+        value.v = primitive.v;
+
+        const auto result = WeaklyCompressibleEOS::grad_temperature(value, gradient, material);
+
+        // central finite differences along both coordinate directions
+        const double h = 1.e-4;
+        for (unsigned int d = 0; d < dim; ++d)
+          {
+            const auto temperature_at = [&](const double s) {
+              WeaklyCompressibleValueView shifted = value;
+              shifted.rho += s * gradient.grad_rho[d];
+              shifted.E += s * gradient.grad_E[d];
+              for (unsigned int c = 0; c < dim; ++c)
+                shifted.v[c] += s * gradient.grad_v[c][d];
+              return WeaklyCompressibleEOS::temperature(shifted, material);
+            };
+
+            const double expected = (temperature_at(h) - temperature_at(-h)) / (2. * h);
+
+            MeltPoolDG::TestUtils::expect_near(result[d], expected, 1.e-6);
+          }
+
+        // the mushy zone reduces the slope dT/de by c_v / (c_v + L_m / (T_l - T_s))
+        if (T == 1903.)
+          {
+            WeaklyCompressibleValueView liquid_value = value;
+            const auto                  result_without_latent_heat =
+              WeaklyCompressibleEOS::grad_temperature(liquid_value,
+                                                      gradient,
+                                                      WeaklyCompressibleMaterialView{});
+            const double ratio =
+              material.c_v / (material.c_v + material.L_m / (material.T_l - material.T_s));
+            for (unsigned int d = 0; d < dim; ++d)
+              MeltPoolDG::TestUtils::expect_near(result[d],
+                                                 ratio * result_without_latent_heat[d],
+                                                 1.e-10);
+          }
+      }
+  }
+
+  TEST(WeaklyCompressibleEOS, LatentHeatVectorized)
+  {
+    using VA            = dealii::VectorizedArray<double>;
+    const auto material = mushy_material();
+
+    // one lane per branch (cycled for wider SIMD types)
+    const std::array<double, 4> temperatures{{1500., 1890., 1928., 2500.}};
+
+    VA T;
+    for (unsigned int v = 0; v < VA::size(); ++v)
+      T[v] = temperatures[v % temperatures.size()];
+
+    // minimal vectorized views
+    struct VectorizedPrimitiveView
+    {
+      VA                         T;
+      dealii::Tensor<1, dim, VA> v;
+      VA
+      pressure() const
+      {
+        return VA(1.e5);
+      }
+      VA
+      temperature() const
+      {
+        return T;
+      }
+      const auto &
+      velocity() const
+      {
+        return v;
+      }
+      VA
+      velocity(const unsigned int d) const
+      {
+        return v[d];
+      }
+    } primitive{T, {}};
+
+    struct VectorizedConservativeView
+    {
+      VA                         rho;
+      dealii::Tensor<1, dim, VA> v;
+      VA                         E;
+      VA &
+      density()
+      {
+        return rho;
+      }
+      const VA &
+      density() const
+      {
+        return rho;
+      }
+      auto &
+      velocity()
+      {
+        return v;
+      }
+      const auto &
+      velocity() const
+      {
+        return v;
+      }
+      VA &
+      momentum(const unsigned int d)
+      {
+        return v[d];
+      }
+      const VA &
+      momentum(const unsigned int d) const
+      {
+        return v[d];
+      }
+      VA &
+      total_energy()
+      {
+        return E;
+      }
+      const VA &
+      total_energy() const
+      {
+        return E;
+      }
+    } conservative{};
+
+    WeaklyCompressibleEOS::conservative_from_primitive<dim>(conservative, primitive, material);
+    conservative.v = primitive.v;
+
+    const VA T_result = WeaklyCompressibleEOS::temperature(conservative, material);
+
+    for (unsigned int v = 0; v < VA::size(); ++v)
+      MeltPoolDG::TestUtils::expect_near(T_result[v], T[v], 1.e-9);
   }
 
   // supports_eos / dispatch_eos

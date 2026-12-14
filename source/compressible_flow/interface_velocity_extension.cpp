@@ -139,7 +139,6 @@ namespace MeltPoolDG::Multiphase
     normals.resize(n);
     velocities.resize(n);
     weights.resize(n);
-    std::vector<std::pair<dealii::Point<dim>, unsigned int>> indexed_points(n);
     for (unsigned int k = 0; k < n; ++k)
       {
         const double *sample = all.data() + order[k] * stride;
@@ -150,14 +149,49 @@ namespace MeltPoolDG::Multiphase
           }
         for (unsigned int d = 0; d < dim; ++d)
           velocities[k][d] = sample[2 * dim + 2 + d];
-        weights[k]        = sample[2 * dim + 1];
-        indexed_points[k] = {points[k], k};
+        weights[k] = sample[2 * dim + 1];
       }
+
+    // mirror the samples close to the symmetry planes (samples on a plane are not mirrored)
+    for (const auto &[direction, coordinate] : symmetry_planes)
+      {
+        const unsigned int n_current = points.size();
+        for (unsigned int k = 0; k < n_current; ++k)
+          {
+            const double distance = points[k][direction] - coordinate;
+            if (std::abs(distance) < support_radius and std::abs(distance) > 1e-12 * support_radius)
+              {
+                dealii::Point<dim>     point    = points[k];
+                dealii::Tensor<1, dim> normal   = normals[k];
+                dealii::Tensor<1, dim> velocity = velocities[k];
+                point[direction]                = coordinate - distance;
+                normal[direction]               = -normal[direction];
+                velocity[direction]             = -velocity[direction];
+                points.push_back(point);
+                normals.push_back(normal);
+                velocities.push_back(velocity);
+                weights.push_back(weights[k]);
+              }
+          }
+      }
+
+    std::vector<std::pair<dealii::Point<dim>, unsigned int>> indexed_points(points.size());
+    for (unsigned int k = 0; k < points.size(); ++k)
+      indexed_points[k] = {points[k], k};
     tree = dealii::pack_rtree(indexed_points);
 
     n_cached = 0;
     last_evaluation.reset();
     next_cache = 0;
+  }
+
+  template <int dim, typename number>
+  void
+  InterfaceVelocityExtension<dim, number>::add_symmetry_plane(const unsigned int direction,
+                                                              const double       coordinate)
+  {
+    AssertIndexRange(direction, dim);
+    symmetry_planes.emplace_back(direction, coordinate);
   }
 
   template <int dim, typename number>
@@ -259,7 +293,14 @@ namespace MeltPoolDG::Multiphase
 
     collect_neighbors(y);
     const unsigned int m = neighbors.size();
-    Assert(m > 0, dealii::ExcInternalError());
+    // no sample with a positive weight (e.g. y is farther than the support radius from all
+    // samples): use the velocity of the closest sample
+    if (m == 0)
+      {
+        candidates.clear();
+        tree.query(boost::geometry::index::nearest(y, 1), std::back_inserter(candidates));
+        return {velocities[candidates[0].second], 0};
+      }
 
     // weighted right-hand sides, one per velocity component
     std::array<std::vector<double>, dim> rhs;
@@ -380,7 +421,9 @@ namespace MeltPoolDG::Multiphase
       }
     if (not frame.is_valid)
       {
-        // isolated sample: use its data
+        // isolated sample: use its data (the candidates are overwritten by the neighbor search)
+        candidates.clear();
+        tree.query(boost::geometry::index::nearest(x, 1), std::back_inserter(candidates));
         const unsigned int k   = candidates[0].second;
         result.closest_point   = points[k];
         result.normal          = normals[k];

@@ -20,7 +20,12 @@ namespace MeltPoolDG::Flow
                         dealii::Patterns::Double(0.0, 1.0));
       prm.add_parameter("formulation",
                         formulation,
-                        "Set the formulation of the Darcy damping force.");
+                        "Set the formulation of the Darcy damping force. Incompressible flow: "
+                        "implicit = term in the Navier-Stokes system, explicit = source term. "
+                        "Compressible multiphase flow (explicit time integration): "
+                        "implicit = source term K u with K limited to K >= -rho / dt (unchanged "
+                        "where dt |K| / rho <= 1, stable and monotone for any K); explicit = "
+                        "source term K u, stable only for dt |K| / rho < 2.");
     }
     prm.leave_subsection();
   }

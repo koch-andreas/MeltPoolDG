@@ -57,6 +57,10 @@ namespace MeltPoolDG::CompressibleFlow
     /// Similar to Courant number but for the viscous time step restriction
     number viscous_courant_number = 1.0;
 
+    /// Include the thermal diffusivity k / (rho c_v) in the viscous time step restriction
+    /// (currently only for the compressible multiphase operation)
+    bool thermal_diffusivity_in_time_step_limit = false;
+
     /// If set to true the CFL-criteria determines the size of a time step
     bool do_cfl_time_stepping = false;
 
@@ -118,6 +122,12 @@ namespace MeltPoolDG::CompressibleFlow
         prm.add_parameter("viscous courant number",
                           viscous_courant_number,
                           "Characteristic Courant-like number for viscous time-step limit.");
+        prm.add_parameter(
+          "thermal diffusivity in time step limit",
+          thermal_diffusivity_in_time_step_limit,
+          "Include the thermal diffusivity k / (rho c_v) in addition to the kinematic viscosity "
+          "mu / rho in the viscous time-step limit (currently only for the compressible "
+          "multiphase solver).");
 
         prm.add_parameter("jacobian type",
                           jacobian_type,

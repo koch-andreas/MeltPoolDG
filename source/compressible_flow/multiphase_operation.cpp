@@ -88,6 +88,22 @@ namespace MeltPoolDG::Multiphase
     // is enabled for cutDG
     multiphase_scratch_data.solution_history.resize(1);
 
+    // the mushy zone of the weakly compressible EOS (latent heat of fusion) and the Darcy damping
+    // must use the same solidus and liquidus temperature
+    {
+      const auto &liquid_eos = material_data_liquid_in.eos_data.weakly_compressible;
+      const auto &solid_liquid = phase_change_data_in.solid_liquid;
+      AssertThrow(
+        !(material_data_liquid_in.eos_type == CompressibleFlow::EquationOfState::weakly_compressible and
+          liquid_eos.latent_heat_of_fusion > 0. and solid_liquid.use_darcy_damping) or
+          (liquid_eos.solidus_temperature == solid_liquid.solidus_temperature and
+           liquid_eos.liquidus_temperature == solid_liquid.liquidus_temperature),
+        dealii::ExcMessage(
+          "With a latent heat of fusion and Darcy damping, the solidus and liquidus temperature "
+          "of the weakly compressible EOS (material/liquid) must equal those in "
+          "phase change/solid liquid."));
+    }
+
     // the level-set dof index is needed by the operator for evaluating the interface curvature
     multiphase_scratch_data.level_set_dof_idx = level_set_dof_idx;
 
@@ -419,6 +435,16 @@ namespace MeltPoolDG::Multiphase
                               "linear solve");
 
           IterationMonitor<number>::add_linear_iterations(ScopedName("linear_solve"), iter);
+
+          if (multiphase_scratch_data.phase_coupling.gas_positivity_limiter_pressure_floor > 0.)
+            {
+              const unsigned int n_limited = limit_gas_positivity(dst);
+              if (n_limited > 0)
+                Journal::print_line(multiphase_scratch_data.scratch_data.get_pcout(1),
+                                    "gas positivity limiter: " + std::to_string(n_limited) +
+                                      " cells",
+                                    "compressible_multiphase");
+            }
         };
 
         // strong-stability-preserving Runge-Kutta methods in the Shu-Osher form as convex
@@ -449,7 +475,39 @@ namespace MeltPoolDG::Multiphase
             default:
               AssertThrow(false, ExcNotImplemented());
           }
-        op.set_current_time(current_time);
+        // the operator is at the end of the time step
+        op.set_current_time(current_time + time_step);
+
+        // energy and mass balance for a Gaussian laser heat source: absorbed power and
+        // evaporation rate of the last stage (SSP-RK3: at the middle of the time step), total
+        // energy after the time step, and the evaporated mass accumulated over the time steps
+        if (multiphase_scratch_data.phase_coupling.laser_heat_source.profile ==
+            LaserHeatSourceProfile::Gauss)
+          {
+            const auto  &mpi_comm = multiphase_scratch_data.scratch_data.get_mpi_comm();
+            const number absorbed_laser_power =
+              dealii::Utilities::MPI::sum(op.get_absorbed_laser_power(), mpi_comm);
+            const number evaporation_rate =
+              dealii::Utilities::MPI::sum(op.get_evaporation_rate(), mpi_comm);
+            evaporated_mass += evaporation_rate * time_step;
+            const number total_energy = compute_total_energy();
+
+            std::ostringstream str;
+            str << std::scientific << std::setprecision(10)
+                << "absorbed laser power: " << absorbed_laser_power
+                << ", total energy: " << total_energy;
+            Journal::print_line(multiphase_scratch_data.scratch_data.get_pcout(1),
+                                str.str(),
+                                "compressible_multiphase");
+
+            std::ostringstream str_mass;
+            str_mass << std::scientific << std::setprecision(10)
+                     << "evaporation rate: " << evaporation_rate
+                     << ", evaporated mass: " << evaporated_mass;
+            Journal::print_line(multiphase_scratch_data.scratch_data.get_pcout(1),
+                                str_mass.str(),
+                                "compressible_multiphase");
+          }
       },
       cmp_operator);
 
@@ -640,7 +698,7 @@ namespace MeltPoolDG::Multiphase
     const auto            &matrix_free = multiphase_scratch_data.scratch_data.get_matrix_free();
 
     // lambda function for computing min density using FECellIntegrator
-    auto compute_min_density_standard = [&](auto &phi, unsigned int cell, number min_density) {
+    auto compute_min_density_standard = [&](auto &phi, unsigned int cell, number &min_density) {
       phi.reinit(cell);
       phi.gather_evaluate(multiphase_scratch_data.solution_history.get_current_solution(),
                           EvaluationFlags::values);
@@ -655,7 +713,7 @@ namespace MeltPoolDG::Multiphase
 
     // lambda function for computing min density using FEPointEvaluation for intersected elements
     auto compute_min_density_intersected =
-      [&](auto &phi, auto &fe_point_eval, unsigned int cell, number min_density) {
+      [&](auto &phi, auto &fe_point_eval, unsigned int cell, number &min_density) {
         phi.reinit(cell);
         phi.read_dof_values(multiphase_scratch_data.solution_history.get_current_solution());
 
@@ -735,6 +793,167 @@ namespace MeltPoolDG::Multiphase
       matrix_free.get_dof_handler(multiphase_scratch_data.dof_idx).get_mpi_communicator());
 
     return {min_density_liquid, min_density_gas};
+  }
+
+  template <int dim, typename number>
+  unsigned int
+  CompressibleMultiphaseOperation<dim, number>::limit_gas_positivity(VectorType &solution) const
+  {
+    const auto &material = multiphase_scratch_data.material_gas;
+    AssertThrow(material.eos_type == CompressibleFlow::EquationOfState::ideal_gas,
+                ExcMessage("The gas positivity limiter requires an ideal gas."));
+    const number gamma       = material.gamma;
+    const number p_floor     = multiphase_scratch_data.phase_coupling.gas_positivity_limiter_pressure_floor;
+    const number rho_floor   = multiphase_scratch_data.phase_coupling.gas_positivity_limiter_density_floor;
+    constexpr unsigned int n = dim + 2; // components per phase
+
+    const auto pressure = [&](const std::array<number, n> &w) {
+      number kinetic = 0.;
+      for (unsigned int d = 0; d < dim; ++d)
+        kinetic += w[1 + d] * w[1 + d];
+      return (gamma - 1.) * (w[dim + 1] - 0.5 * kinetic / w[0]);
+    };
+
+    solution.zero_out_ghost_values();
+
+    unsigned int                         n_limited = 0;
+    std::vector<types::global_dof_index> dof_indices;
+    for (const auto &cell : get_dof_handler().active_cell_iterators())
+      {
+        if (not cell->is_locally_owned())
+          continue;
+        const auto &fe = cell->get_fe();
+        dof_indices.resize(fe.n_dofs_per_cell());
+        cell->get_dof_indices(dof_indices);
+
+        // gas nodal values: component (dim + 2 + c), node index within the base element
+        std::vector<std::array<number, n>> nodal;
+        std::vector<std::array<types::global_dof_index, n>> nodal_dofs;
+        for (unsigned int i = 0; i < fe.n_dofs_per_cell(); ++i)
+          {
+            const auto [component, node] = fe.system_to_component_index(i);
+            if (component < n)
+              continue;
+            if (node >= nodal.size())
+              {
+                nodal.resize(node + 1);
+                nodal_dofs.resize(node + 1);
+              }
+            nodal[node][component - n]     = solution(dof_indices[i]);
+            nodal_dofs[node][component - n] = dof_indices[i];
+          }
+        if (nodal.empty())
+          continue;
+
+        bool troubled = false;
+        for (const auto &w : nodal)
+          if (not(w[0] > rho_floor) or not(pressure(w) > p_floor))
+            troubled = true;
+        if (not troubled)
+          continue;
+
+        std::array<number, n> mean{};
+        for (const auto &w : nodal)
+          for (unsigned int c = 0; c < n; ++c)
+            mean[c] += w[c] / nodal.size();
+
+        // floors for the mean state: keep the velocity, raise density and pressure
+        if (not(mean[0] > rho_floor))
+          {
+            const number scale = mean[0] > 0. ? rho_floor / mean[0] : 0.;
+            for (unsigned int d = 0; d < dim; ++d)
+              mean[1 + d] *= scale;
+            mean[0] = rho_floor;
+          }
+        if (not(pressure(mean) > p_floor))
+          mean[dim + 1] += (p_floor - pressure(mean)) / (gamma - 1.);
+
+        for (unsigned int node = 0; node < nodal.size(); ++node)
+          for (unsigned int c = 0; c < n; ++c)
+            solution(nodal_dofs[node][c]) = mean[c];
+        ++n_limited;
+      }
+
+    return dealii::Utilities::MPI::sum(n_limited, multiphase_scratch_data.scratch_data.get_mpi_comm());
+  }
+
+  template <int dim, typename number>
+  number
+  CompressibleMultiphaseOperation<dim, number>::compute_total_energy() const
+  {
+    const auto &solution = multiphase_scratch_data.solution_history.get_current_solution();
+    solution.update_ghost_values();
+
+    constexpr unsigned int n_lanes     = VectorizedArray<number>::size();
+    const auto            &matrix_free = multiphase_scratch_data.scratch_data.get_matrix_free();
+    constexpr unsigned int energy      = dim + 1;
+
+    number total_energy = 0.;
+
+    // cells of one phase: integrate with the standard quadrature
+    const auto integrate_standard = [&](const unsigned int cell,
+                                        const unsigned int first_component,
+                                        const unsigned int category) {
+      FECellIntegrator<dim, dim + 2, number> phi(matrix_free,
+                                                 multiphase_scratch_data.dof_idx,
+                                                 multiphase_scratch_data.quad_idx,
+                                                 first_component,
+                                                 category);
+      phi.reinit(cell);
+      phi.gather_evaluate(solution, EvaluationFlags::values);
+      for (const unsigned int q : phi.quadrature_point_indices())
+        {
+          const auto value = phi.get_value(q)[energy] * phi.JxW(q);
+          for (unsigned int lane = 0; lane < matrix_free.n_active_entries_per_cell_batch(cell);
+               ++lane)
+            total_energy += value[lane];
+        }
+    };
+
+    // intersected cells: integrate with the quadrature of the given phase
+    const auto integrate_intersected = [&](const unsigned int cell,
+                                           const unsigned int first_component,
+                                           const auto        &mapping_info) {
+      FECellIntegrator<dim, dim + 2, number> phi(matrix_free,
+                                                 multiphase_scratch_data.dof_idx,
+                                                 multiphase_scratch_data.quad_idx,
+                                                 first_component,
+                                                 CutUtil::CellCategory::intersected);
+      FEPointEvaluation<dim + 2, dim, dim, VectorizedArray<number>> fe_point_eval(mapping_info,
+                                                                                  fe_point_temp);
+      phi.reinit(cell);
+      phi.read_dof_values(solution);
+      for (unsigned int lane = 0; lane < matrix_free.n_active_entries_per_cell_batch(cell); ++lane)
+        {
+          fe_point_eval.reinit(cell * n_lanes + lane);
+          fe_point_eval.evaluate(StridedArrayView<const number, n_lanes>(
+                                   &phi.begin_dof_values()[0][lane], n_dofs_per_cell),
+                                 EvaluationFlags::values);
+          for (const unsigned int q : fe_point_eval.quadrature_point_indices())
+            {
+              const auto value = fe_point_eval.get_value(q)[energy] * fe_point_eval.JxW(q);
+              for (unsigned int v = 0; v < fe_point_eval.n_active_entries_per_quadrature_batch(q);
+                   ++v)
+                total_energy += value[v];
+            }
+        }
+    };
+
+    for (unsigned int cell = 0; cell < matrix_free.n_cell_batches(); ++cell)
+      {
+        const auto category = matrix_free.get_cell_category(cell);
+        if (category == CutUtil::CellCategory::liquid)
+          integrate_standard(cell, 0, CutUtil::CellCategory::liquid);
+        else if (category == CutUtil::CellCategory::gas)
+          integrate_standard(cell, dim + 2, CutUtil::CellCategory::gas);
+        else if (category == CutUtil::CellCategory::intersected)
+          {
+            integrate_intersected(cell, 0, *mapping_info_cells[0]);
+            integrate_intersected(cell, dim + 2, *mapping_info_cells[1]);
+          }
+      }
+
+    return dealii::Utilities::MPI::sum(total_energy, multiphase_scratch_data.scratch_data.get_mpi_comm());
   }
 
   template <int dim, typename number>
@@ -965,6 +1184,28 @@ namespace MeltPoolDG::Multiphase
     ScopedName         scope_viscous_limit("viscous_limit");
     TimerOutput::Scope t(multiphase_scratch_data.scratch_data.get_timer(), scope_viscous_limit);
 
+    // specific isochoric heat as used by the equation of state of the given phase
+    const auto specific_isochoric_heat = [](const auto &material) -> number {
+      switch (material.eos_type)
+        {
+          case CompressibleFlow::EquationOfState::ideal_gas:
+            return material.specific_gas_constant / (material.gamma - 1.);
+          case CompressibleFlow::EquationOfState::weakly_compressible:
+            return material.specific_isochoric_heat;
+          default:
+            return material.specific_isobaric_heat / material.gamma;
+        }
+    };
+
+    // diffusivity times density: dynamic viscosity and, optionally, thermal conductivity / c_v
+    const auto diffusion_coefficient = [&](const auto &material) -> number {
+      number coefficient = material.dynamic_viscosity;
+      if (multiphase_scratch_data.flow_data.thermal_diffusivity_in_time_step_limit)
+        coefficient =
+          std::max(coefficient, material.thermal_conductivity / specific_isochoric_heat(material));
+      return coefficient;
+    };
+
     const auto compute_viscous_time_step_limit = [&](number dynamic_viscosity,
                                                      number min_density_in) -> number {
       if (dynamic_viscosity <= 0)
@@ -983,12 +1224,11 @@ namespace MeltPoolDG::Multiphase
              (degree_factor * dynamic_viscosity);
     };
 
-    const number viscous_time_step_limit_liquid =
-      compute_viscous_time_step_limit(multiphase_scratch_data.material_liquid.dynamic_viscosity,
-                                      min_density.first);
+    const number viscous_time_step_limit_liquid = compute_viscous_time_step_limit(
+      diffusion_coefficient(multiphase_scratch_data.material_liquid), min_density.first);
 
     const number viscous_time_step_limit_gas =
-      compute_viscous_time_step_limit(multiphase_scratch_data.material_gas.dynamic_viscosity,
+      compute_viscous_time_step_limit(diffusion_coefficient(multiphase_scratch_data.material_gas),
                                       min_density.second);
 
     const number viscous_time_step_limit =
