@@ -1,84 +1,132 @@
 #pragma once
 
-#include <deal.II/base/bounding_box.h>
 #include <deal.II/base/point.h>
 
 #include <deal.II/dofs/dof_handler.h>
 
+#include <deal.II/fe/fe.h>
+
 #include <deal.II/lac/la_parallel_vector.h>
+#include <deal.II/lac/vector.h>
 
-#include <meltpooldg/level_set/closest_point_tools.hpp>
-
-#include <memory>
 #include <vector>
 
 namespace MeltPoolDG::LevelSet
 {
   /**
-   * @brief Distance of arbitrary points to the zero level set of a continuous level set
-   * (FE_Q, parallelepiped cells) on the whole domain.
+   * @brief Class for the computation of the closest distance of arbitrary points in the domain 
+   * to the zero-isosurface of a continuous level set field (FE_Q) on a mesh of axis-aligned 
+   * square/cubic cells.
    *
-   * On construction, the polynomials and the quadrature points of the zero level set of all cells
-   * with an interface (cut cells) are gathered from all processes, i.e., every process holds the
-   * complete discrete interface. The interface is small compared to the domain.
+   * Currently, the cells with an interface (cut cells) are gathered from all processes,
+   * i.e., every process holds the complete discrete interface. The distances are
+   * computed by Newton's method, similar to
    *
-   * The distance of a point $\boldsymbol{x}$ is the minimum of the distances to the zero level set
-   * of the polynomials of the cut cells, $\min_K \mathrm{dist}(\boldsymbol{x}, \Gamma_h \cap K)$,
-   * where the closest point in a cell is computed by Newton's method
-   * (ClosestPointTools::search_closest_point()). The cut cells are searched in the order of the
-   * distance of @p x to their bounding boxes, which is a lower bound of the distance to the zero
-   * level set in the cell. The search stops, when this lower bound exceeds the minimum distance
-   * found so far.
+   * Saye, R. (2014). High-order methods for computing distances to implicitly defined surfaces.
+   * Communications in Applied Mathematics and Computational Science, 9(1), 107-141.
    */
   template <int dim, typename number>
   class ClosestPointSearch
   {
   public:
-    using VectorType  = dealii::LinearAlgebra::distributed::Vector<number>;
-    using CutCellData = ClosestPointTools::CutCellData<dim, number>;
+    using VectorType = dealii::LinearAlgebra::distributed::Vector<number>;
 
     /**
-     * @brief Gather the cut cells of all processes (collective).
+     * @brief Gather the cut cells of all processes.
      *
-     * @param dof_handler DoFHandler of the level set (FE_Q).
-     * @param level_set Level set (with ghost values of the locally owned cells).
-     * @param n_points_1d Number of Gauss points per direction of the quadrature of the zero level
-     * set, which provides the starting points of the closest-point search.
+     * @param dof_handler DoFHandler of the continuous level set (FE_Q).
+     * @param level_set Level set DoF-vector.
+     *
+     * @throws Asserts if a cut cell is not an axis-aligned square/cube.
      */
-    ClosestPointSearch(const dealii::DoFHandler<dim> &dof_handler,
-                       const VectorType              &level_set,
-                       const unsigned int             n_points_1d);
+    ClosestPointSearch(const dealii::DoFHandler<dim> &dof_handler, const VectorType &level_set);
 
     /**
-     * @brief Whether the level set has a zero level set on any process.
+     * @brief Checks whether the level set has a zero level set on any process.
+     *
+     * @return True if there is a zero level set at least in one element, false otherwise.
      */
     bool
     has_interface() const;
 
     /**
-     * @brief Distance of @p x to the zero level set.
+     * @brief Compute the closest distance of the point @p x to the zero-isosurface of the level set.
      *
-     * @param x Point.
+     * @param x Point in the domain.
      *
-     * @return Distance to the zero level set or infinity if there is none.
+     * @return Closest distance of the point @p x to the zero-isosurface of the level set.
+     *
+     * @note The function returns infinity, if the level set has no zero-isosurface on any process.
      */
     number
     distance(const dealii::Point<dim> &x) const;
 
-    /**
-     * @brief Data of the gathered cut cells.
-     */
-    const std::vector<CutCellData> &
-    get_cut_cells() const;
-
   private:
-    /// Tensor-product Lagrange basis of FE_Q for the polynomials of the cut cells.
-    std::unique_ptr<ClosestPointTools::TensorProductBasis<dim>> basis;
+    /**
+     * @brief Container with the relevant data of a square/cubic cell with an interface which is 
+     * needed for the closest point search.
+     */
+    struct CutCell
+    {
+      /// Coordinats of the vertex 0 of the cell (corner with the smallest coordinates). 
+      /// It is the pint that maps to (0,..,0) in the reference space of the cell, where
+      /// the cell becomes [0,1]^dim.
+      dealii::Point<dim> origin;
 
-    /// Gathered cut cells.
-    std::vector<CutCellData> cut_cells;
+      /// Edge length of the square/cubic cell.
+      double size;
 
-    /// Bounding boxes of the cut cells.
-    std::vector<dealii::BoundingBox<dim>> boxes;
+      /// Nodal values of the level set for the cell.
+      dealii::Vector<number> dof_values;
+
+      /// Points on the zero level set in unit coordinates (potential starting points of Newton's method).
+      std::vector<dealii::Point<dim>> interface_points;
+
+      /// Map a point from real to unit coordinates.
+      dealii::Point<dim>
+      to_unit(const dealii::Point<dim> &x) const
+      {
+        return dealii::Point<dim>((x - origin) / size);
+      }
+
+      /**
+       * @brief Serialize or deserialize the cell with Boost.
+       *
+       * This function is called by Utilities::MPI::all_gather() to exchange the cut cells between the
+       * processes. Depending on the type of @p archive, the operator & writes the members to the archive
+       * (sending) or reads them from it (receiving).
+       *
+       * @note Every data member of this struct must be listed here. Otherwise, it is not communicated.
+       *
+       * @param archive Boost archive to write to or read from.
+       */
+      template <typename Archive>
+      void
+      serialize(Archive &archive, const unsigned int /*version*/)
+      {
+        archive &origin &size &dof_values &interface_points;
+      }
+    };
+
+    /**
+     * @brief Distance of the point @p x to the zero-isosurface of the level set in the cell @p cell.
+     *
+     * The closest point $\boldsymbol{y}$ minimizes $\frac{1}{2} |\boldsymbol{x} -
+     * \boldsymbol{y}|^2$ subject to $\phi(\boldsymbol{y}) = 0$, i.e., it solves
+     *
+     * $\boldsymbol{y} - \boldsymbol{x} + \lambda \nabla \phi(\boldsymbol{y}) = \boldsymbol{0}$ and
+     * $\phi(\boldsymbol{y}) = 0$.
+     *
+     * Newton's method is started from the nearest interface point of the cell and its iterates are
+     * restricted to the cell.
+     */
+    number
+    distance_to_interface_in_cell(const CutCell &cell, const dealii::Point<dim> &x) const;
+
+    /// Finite element of the level set.
+    const dealii::FiniteElement<dim> &fe;
+
+    /// Cut cells of all processes.
+    std::vector<CutCell> cut_cells;
   };
 } // namespace MeltPoolDG::LevelSet

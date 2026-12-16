@@ -15,7 +15,7 @@ namespace MeltPoolDG::LevelSet
    * $(\phi_h, v)_\Omega = (d, v)_\Omega \quad \forall v \in V_h$
    *
    * of the signed distance $d$ to the zero level set of the level set before the
-   * reinitialization. The right-hand side is evaluated at the quadrature points of the matrix-free 
+   * reinitialization. The right-hand side is evaluated at the quadrature points of the matrix-free
    * object.
    *
    * @tparam dim    Spatial dimension.
@@ -56,18 +56,15 @@ namespace MeltPoolDG::LevelSet
      * @brief Compute the right-hand side $(d, v)_\Omega$ of the projection with the signed
      * distance $d(\boldsymbol{x}) = \mathrm{sign}(\tilde\phi_h(\boldsymbol{x}))
      * \mathrm{dist}(\boldsymbol{x}, \tilde\Gamma_h)$.
-
-     * @note Where no distance is found, $d = \tilde\phi_h$.
      *
      * @param rhs Right-hand side vector.
-     * @param level_set_old Level set before the reinitialization $\tilde\phi_h$ (with ghost
-     * values).
+     * @param level_set Level set before the reinitialization $\tilde\phi_h$ (with ghost values).
      * @param search Closest-point search on the zero level set $\tilde\Gamma_h$ of
-     * @p level_set_old.
+     * @p level_set. The zero level set must exist.
      */
     void
     create_rhs(VectorType                            &rhs,
-               const VectorType                      &level_set_old,
+               const VectorType                      &level_set,
                const ClosestPointSearch<dim, number> &search) const;
 
   private:

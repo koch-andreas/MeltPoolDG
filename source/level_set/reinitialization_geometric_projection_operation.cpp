@@ -30,7 +30,6 @@ namespace MeltPoolDG::LevelSet
   ReinitializationGeometricProjectionOperation<dim, number>::reinit()
   {
     scratch_data.initialize_dof_vector(level_set, ls_dof_idx);
-    scratch_data.initialize_dof_vector(level_set_old, ls_dof_idx);
     scratch_data.initialize_dof_vector(rhs, ls_dof_idx);
 
     if (not projection_operator)
@@ -69,20 +68,10 @@ namespace MeltPoolDG::LevelSet
   void
   ReinitializationGeometricProjectionOperation<dim, number>::solve()
   {
-    const auto &dof_handler = scratch_data.get_dof_handler(ls_dof_idx);
-    const auto &constraints = scratch_data.get_constraint(ls_dof_idx);
+    level_set.update_ghost_values();
 
-    // level set before the reinitialization
-    level_set_old.zero_out_ghost_values();
-    level_set_old.copy_locally_owned_data_from(level_set);
-    level_set_old.update_ghost_values();
-
-    // closest-point search on the zero level set of the level set before the reinitialization;
-    // the quadrature points of the zero level set (2(p+1) Gauss points per direction) are the
-    // starting points of the search
-    const ClosestPointSearch<dim, number> search(dof_handler,
-                                                 level_set_old,
-                                                 2 * (dof_handler.get_fe().degree + 1));
+    const ClosestPointSearch<dim, number> search(scratch_data.get_dof_handler(ls_dof_idx),
+                                                 level_set);
     if (not search.has_interface())
       {
         Journal::print_line(scratch_data.get_pcout(1),
@@ -92,7 +81,7 @@ namespace MeltPoolDG::LevelSet
       }
 
     // projection of the signed distance
-    projection_operator->create_rhs(rhs, level_set_old, search);
+    projection_operator->create_rhs(rhs, level_set, search);
 
     // the level set before the reinitialization is the initial guess
     level_set.zero_out_ghost_values();
@@ -105,16 +94,9 @@ namespace MeltPoolDG::LevelSet
       dealii::PreconditionIdentity(),
       "reinitialization_geometric_projection");
 
-    constraints.distribute(level_set);
+    scratch_data.get_constraint(ls_dof_idx).distribute(level_set);
     level_set.update_ghost_values();
 
-    print_norm();
-  }
-
-  template <int dim, typename number>
-  void
-  ReinitializationGeometricProjectionOperation<dim, number>::print_norm() const
-  {
     Journal::print_formatted_norm<number>(
       scratch_data.get_pcout(1),
       [&]() -> number {

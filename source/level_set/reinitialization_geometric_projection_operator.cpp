@@ -2,8 +2,6 @@
 
 #include <meltpooldg/level_set/reinitialization_geometric_projection_operator.hpp>
 
-#include <cmath>
-
 namespace MeltPoolDG::LevelSet
 {
   using namespace dealii;
@@ -49,7 +47,7 @@ namespace MeltPoolDG::LevelSet
   void
   ReinitializationGeometricProjectionOperator<dim, number>::create_rhs(
     VectorType                            &dst,
-    const VectorType                      &level_set_old,
+    const VectorType                      &level_set,
     const ClosestPointSearch<dim, number> &search) const
   {
     const auto &matrix_free = scratch_data.get_matrix_free();
@@ -61,29 +59,26 @@ namespace MeltPoolDG::LevelSet
     for (unsigned int cell = 0; cell < matrix_free.n_cell_batches(); ++cell)
       {
         phi.reinit(cell);
-        phi.read_dof_values_plain(level_set_old);
+        phi.read_dof_values_plain(level_set);
         phi.evaluate(EvaluationFlags::values);
 
         const unsigned int n_lanes = matrix_free.n_active_entries_per_cell_batch(cell);
         for (const unsigned int q : phi.quadrature_point_indices())
           {
-            const auto point_batch = phi.quadrature_point(q);
-            const auto value_batch = phi.get_value(q);
+            const auto points = phi.quadrature_point(q);
+            const auto values = phi.get_value(q);
 
-            VectorizedArray<number> target = 0.;
+            VectorizedArray<number> signed_distance = 0.;
             for (unsigned int v = 0; v < n_lanes; ++v)
               {
                 Point<dim> point;
                 for (unsigned int d = 0; d < dim; ++d)
-                  point[d] = point_batch[d][v];
+                  point[d] = points[d][v];
 
-                const number value_old = value_batch[v];
-                const number distance  = search.distance(point);
-                const number sign      = value_old > 0. ? 1. : (value_old < 0. ? -1. : 0.);
-                // If no distance is found, use the old value
-                target[v]              = std::isfinite(distance) ? sign * distance : value_old;
+                const number distance = search.distance(point);
+                signed_distance[v]    = values[v] > 0. ? distance : -distance;
               }
-            phi.submit_value(target, q);
+            phi.submit_value(signed_distance, q);
           }
 
         phi.integrate_scatter(EvaluationFlags::values, dst);

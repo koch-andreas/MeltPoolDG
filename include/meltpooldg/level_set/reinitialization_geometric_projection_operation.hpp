@@ -34,9 +34,9 @@ namespace MeltPoolDG::LevelSet
    * \min_K \mathrm{dist}(\boldsymbol{x}, \tilde\Gamma_h \cap K)$ to the zero level set of the
    * polynomials of $\tilde\phi_h$ (see ClosestPointSearch).
    *
-   * @note The closest-point search requires parallelepiped cells. Currently, the distance is computed on the
-   * whole domain; periodic boundaries are not considered.
-
+   * @note The closest-point search requires axis-aligned square/cubic cells. Currently, the
+   * distance is computed on the whole domain; periodic boundaries are not considered.
+   *
    * @note Currently, the position of the zero level set is not enforced: the projection shifts it by the
    *   projection error of the signed distance, i.e., repeated reinitializations may accumulate a
    *   drift of the zero level set. This will be fixed by a constrained projection in the future.
@@ -128,12 +128,6 @@ namespace MeltPoolDG::LevelSet
     attach_output_vectors(GenericDataOut<dim, number> &data_out) const override;
 
   private:
-    /**
-     * @brief Print the norm of the reinitialized level set.
-     */
-    void
-    print_norm() const;
-
     /// Scratch data object
     const ScratchData<dim, dim, number> &scratch_data;
 
@@ -148,9 +142,6 @@ namespace MeltPoolDG::LevelSet
 
     /// Reinitialized level-set field (primary solution vector of this class)
     VectorType level_set;
-
-    /// Level-set field before the reinitialization
-    VectorType level_set_old;
 
     /// Right-hand side of the projection
     VectorType rhs;
