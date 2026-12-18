@@ -1127,6 +1127,25 @@
               },
               "additionalProperties": false
             },
+            "geometric projection": {
+              "type": "object",
+              "properties": {
+                "max newton iterations": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 2147483647,
+                  "description": "Maximum number of Newton iterations of the closest-point search per cut cell.",
+                  "default": 20
+                },
+                "newton tolerance": {
+                  "type": "number",
+                  "minimum": 0.0,
+                  "description": "Tolerance of the Newton update of the closest point in unit coordinates of the cell, i.e., relative to the cell size.",
+                  "default": 1e-10
+                }
+              },
+              "additionalProperties": false
+            },
             "hyperbolic": {
               "type": "object",
               "properties": {

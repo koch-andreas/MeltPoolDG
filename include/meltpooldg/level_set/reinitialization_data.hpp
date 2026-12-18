@@ -83,6 +83,38 @@ namespace MeltPoolDG::LevelSet
     add_parameters(dealii::ParameterHandler &prm);
   };
 
+  /**
+   * @brief Parameters of the geometric projection reinitialization.
+   *
+   * @tparam number Scalar number type.
+   */
+  template <typename number>
+  struct ReinitializationGeometricProjectionData
+  {
+    /// Maximum number of Newton iterations of the closest-point search per cut cell.
+    unsigned int max_newton_iterations = 20;
+
+    /// Tolerance of the Newton update of the closest point, in unit coordinates of the cell
+    /// (i.e., relative to the cell size).
+    number newton_tolerance = 1e-10;
+
+    /**
+     * @brief Add the parameters to the ParameterHandler in the subsection "geometric projection".
+     *
+     * @param prm The ParameterHandler to which the parameters are added.
+     */
+    void
+    add_parameters(dealii::ParameterHandler &prm);
+
+    /**
+     * @brief Check the parameters for validity.
+     *
+     * @throws dealii::ExcMessage If the Newton tolerance is not positive.
+     */
+    void
+    check_input_parameters() const;
+  };
+
 
   template <typename number>
   struct ReinitializationHyperbolicData
@@ -169,6 +201,8 @@ namespace MeltPoolDG::LevelSet
     ReinitializationHyperbolicData<number> hyperbolic;
 
     ReinitializationGeometricData<number> geometric;
+
+    ReinitializationGeometricProjectionData<number> geometric_projection;
 
     struct InterfaceThickness
     {

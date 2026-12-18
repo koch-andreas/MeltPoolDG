@@ -22,14 +22,18 @@ namespace MeltPoolDG::LevelSet
 
   template <int dim, typename number>
   ClosestPointSearch<dim, number>::ClosestPointSearch(const DoFHandler<dim> &dof_handler,
-                                                      const VectorType      &level_set)
+                                                      const VectorType      &level_set,
+                                                      const unsigned int     max_newton_iterations,
+                                                      const number           newton_tolerance)
     : fe(dof_handler.get_fe())
+    , max_newton_iterations(max_newton_iterations)
+    , newton_tolerance(newton_tolerance)
   {
-    // The quadrature points of the zero-isosurface of the level set are the starting points of 
+    // The quadrature points of the zero-isosurface of the level set are the starting points of
     // Newton's method. 2 * (fe.degree + 1) quadrature points are used to ensure a good
     // starting point for the Newton iteration.
     //
-    const hp::QCollection<1>                      quadrature_interface(QGauss<1>(2 * (fe.degree + 1)));
+    const hp::QCollection<1> quadrature_interface(QGauss<1>(2 * (fe.degree + 1)));
     NonMatching::DiscreteQuadratureGenerator<dim> quadrature_generator(quadrature_interface,
                                                                        dof_handler,
                                                                        level_set);
@@ -47,11 +51,12 @@ namespace MeltPoolDG::LevelSet
           continue;
 
         const Point<dim> origin = cell->vertex(0);
-        const double     size   = cell->minimum_vertex_distance();
+        const number     size   = cell->minimum_vertex_distance();
         for (const unsigned int v : cell->vertex_indices())
-          Assert(cell->vertex(v).distance(
-                  origin + size * GeometryInfo<dim>::unit_cell_vertex(v)) < 1e-10 * size,
-                dealii::ExcMessage("The closest-point search requires axis-aligned square/cubic cells."));
+          Assert(cell->vertex(v).distance(origin + size * GeometryInfo<dim>::unit_cell_vertex(v)) <
+                   1e-10 * size,
+                 dealii::ExcMessage(
+                   "The closest-point search requires axis-aligned square/cubic cells."));
 
         Vector<number> dof_values(fe.n_dofs_per_cell());
         cell->get_dof_values(level_set, dof_values);
@@ -82,7 +87,7 @@ namespace MeltPoolDG::LevelSet
       {
         // Skip the cell if it is farther away than the closest point found so far
         const Point<dim> x_unit = cell.to_unit(x);
-        const double     distance_to_cell_box =
+        const number     distance_to_cell_box =
           cell.size * x_unit.distance(GeometryInfo<dim>::project_to_unit_cell(x_unit));
 
         if (distance_to_cell_box < min_distance)
@@ -95,11 +100,12 @@ namespace MeltPoolDG::LevelSet
   template <int dim, typename number>
   number
   ClosestPointSearch<dim, number>::distance_to_interface_in_cell(const CutCell    &cell,
-                                                    const Point<dim> &x_real) const
+                                                                 const Point<dim> &x_real) const
   {
-    constexpr unsigned int max_iterations = 20;
-    constexpr double       tolerance      = 1e-10;
-    constexpr double       max_step       = 0.5;
+    // Maximum length of a Newton step in unit coordinates.
+    // Note that this parameter is intended not to be changed by the user, since it is only used
+    // to avoid divergence of the Newton iteration.
+    constexpr number max_step = 0.5;
 
     // The search is performed in unit coordinates: since the cell is a cube, distances are only
     // scaled by the cell size.
@@ -112,13 +118,13 @@ namespace MeltPoolDG::LevelSet
                                        return x.distance_square(a) < x.distance_square(b);
                                      });
 
-    double lambda   = 0.; // Lagrange multiplier
-    double distance = std::numeric_limits<double>::infinity();
+    number lambda   = 0.; // Lagrange multiplier
+    number distance = std::numeric_limits<number>::infinity();
 
-    for (unsigned int iteration = 0; iteration < max_iterations; ++iteration)
+    for (unsigned int iteration = 0; iteration < max_newton_iterations; ++iteration)
       {
         // level set and its derivatives at y
-        double         value = 0.;
+        number         value = 0.;
         Tensor<1, dim> gradient;
         Tensor<2, dim> hessian;
         for (unsigned int i = 0; i < fe.n_dofs_per_cell(); ++i)
@@ -142,8 +148,8 @@ namespace MeltPoolDG::LevelSet
         // Newton's method for the unknowns y and lambda:
         //   y - x + lambda * gradient = 0   (rows 0 to dim - 1)
         //   value                     = 0   (row dim)
-        LAPACKFullMatrix<double> jacobian(dim + 1, dim + 1);
-        Vector<double>           rhs(dim + 1);
+        LAPACKFullMatrix<number> jacobian(dim + 1, dim + 1);
+        Vector<number>           rhs(dim + 1);
         for (unsigned int i = 0; i < dim; ++i)
           {
             for (unsigned int j = 0; j < dim; ++j)
@@ -170,7 +176,7 @@ namespace MeltPoolDG::LevelSet
         Tensor<1, dim> step;
         for (unsigned int i = 0; i < dim; ++i)
           step[i] = rhs(i);
-        double lambda_step = rhs(dim);
+        number lambda_step = rhs(dim);
 
         // limit the step length
         if (step.norm() > max_step)
@@ -184,7 +190,7 @@ namespace MeltPoolDG::LevelSet
         const Point<dim> y_old = y;
         y                      = GeometryInfo<dim>::project_to_unit_cell(y + step);
 
-        if (y.distance(y_old) < tolerance)
+        if (y.distance(y_old) < newton_tolerance)
           break;
       }
 

@@ -70,8 +70,11 @@ namespace MeltPoolDG::LevelSet
   {
     level_set.update_ghost_values();
 
-    const ClosestPointSearch<dim, number> search(scratch_data.get_dof_handler(ls_dof_idx),
-                                                 level_set);
+    const ClosestPointSearch<dim, number> search(
+      scratch_data.get_dof_handler(ls_dof_idx),
+      level_set,
+      reinit_data.geometric_projection.max_newton_iterations,
+      reinit_data.geometric_projection.newton_tolerance);
     if (not search.has_interface())
       {
         Journal::print_line(scratch_data.get_pcout(1),

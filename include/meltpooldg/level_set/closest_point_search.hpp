@@ -14,8 +14,8 @@
 namespace MeltPoolDG::LevelSet
 {
   /**
-   * @brief Class for the computation of the closest distance of arbitrary points in the domain 
-   * to the zero-isosurface of a continuous level set field (FE_Q) on a mesh of axis-aligned 
+   * @brief Class for the computation of the closest distance of arbitrary points in the domain
+   * to the zero-isosurface of a continuous level set field (FE_Q) on a mesh of axis-aligned
    * square/cubic cells.
    *
    * Currently, the cells with an interface (cut cells) are gathered from all processes,
@@ -36,10 +36,16 @@ namespace MeltPoolDG::LevelSet
      *
      * @param dof_handler DoFHandler of the continuous level set (FE_Q).
      * @param level_set Level set DoF-vector.
+     * @param max_newton_iterations Maximum number of Newton iterations per cut cell.
+     * @param newton_tolerance Tolerance of the Newton update of the closest point in unit
+     * coordinates of the cell, i.e., relative to the cell size.
      *
      * @throws Asserts if a cut cell is not an axis-aligned square/cube.
      */
-    ClosestPointSearch(const dealii::DoFHandler<dim> &dof_handler, const VectorType &level_set);
+    ClosestPointSearch(const dealii::DoFHandler<dim> &dof_handler,
+                       const VectorType              &level_set,
+                       const unsigned int             max_newton_iterations,
+                       const number                   newton_tolerance);
 
     /**
      * @brief Checks whether the level set has a zero level set on any process.
@@ -63,12 +69,12 @@ namespace MeltPoolDG::LevelSet
 
   private:
     /**
-     * @brief Container with the relevant data of a square/cubic cell with an interface which is 
+     * @brief Container with the relevant data of a square/cubic cell with an interface which is
      * needed for the closest point search.
      */
     struct CutCell
     {
-      /// Coordinats of the vertex 0 of the cell (corner with the smallest coordinates). 
+      /// Coordinats of the vertex 0 of the cell (corner with the smallest coordinates).
       /// It is the pint that maps to (0,..,0) in the reference space of the cell, where
       /// the cell becomes [0,1]^dim.
       dealii::Point<dim> origin;
@@ -79,7 +85,8 @@ namespace MeltPoolDG::LevelSet
       /// Nodal values of the level set for the cell.
       dealii::Vector<number> dof_values;
 
-      /// Points on the zero level set in unit coordinates (potential starting points of Newton's method).
+      /// Points on the zero level set in unit coordinates (potential starting points of Newton's
+      /// method).
       std::vector<dealii::Point<dim>> interface_points;
 
       /// Map a point from real to unit coordinates.
@@ -92,13 +99,14 @@ namespace MeltPoolDG::LevelSet
       /**
        * @brief Serialize or deserialize the cell with Boost.
        *
-       * This function is called by Utilities::MPI::all_gather() to exchange the cut cells between the
-       * processes. Depending on the type of @p archive, the operator & writes the members to the archive
-       * (sending) or reads them from it (receiving).
+       * This function is called by Utilities::MPI::all_gather() to exchange the cut cells between
+       * the processes. Depending on the type of @p archive, the operator & writes the members to
+       * the archive (sending) or reads them from it (receiving).
        *
-       * @note Every data member of this struct must be listed here. Otherwise, it is not communicated.
+       * @note Every data member of this struct must be listed here. Otherwise, it is not
+       * communicated.
        *
-       * @param archive Boost archive to write to or read from.
+       * @param archive Boost archive used for serialization or deserialization.
        */
       template <typename Archive>
       void
@@ -125,6 +133,12 @@ namespace MeltPoolDG::LevelSet
 
     /// Finite element of the level set.
     const dealii::FiniteElement<dim> &fe;
+
+    /// Maximum number of Newton iterations per cut cell.
+    const unsigned int max_newton_iterations;
+
+    /// Tolerance of the Newton update of the closest point in unit coordinates of the cell.
+    const number newton_tolerance;
 
     /// Cut cells of all processes.
     std::vector<CutCell> cut_cells;
